@@ -2,6 +2,8 @@ package com.islamiclibrary.app
 
 import android.Manifest
 import android.app.Activity
+import android.app.DownloadManager
+import android.content.Context
 import android.content.Intent
 import android.content.pm.PackageManager
 import android.net.Uri
@@ -14,6 +16,10 @@ import android.util.Base64
 import androidx.activity.result.ActivityResult
 import androidx.core.content.ContextCompat
 import androidx.documentfile.provider.DocumentFile
+import androidx.work.Data
+import androidx.work.ExistingPeriodicWorkPolicy
+import androidx.work.PeriodicWorkRequestBuilder
+import androidx.work.WorkManager
 import com.getcapacitor.JSArray
 import com.getcapacitor.JSObject
 import com.getcapacitor.PermissionState
@@ -31,6 +37,7 @@ import java.io.ByteArrayOutputStream
 import java.io.File
 import java.io.FileInputStream
 import java.security.MessageDigest
+import java.util.concurrent.TimeUnit
 
 @CapacitorPlugin(
     name = "IslamicLibraryNative",
@@ -44,6 +51,8 @@ import java.security.MessageDigest
 class IslamicLibraryPlugin : Plugin() {
 
     private val ioScope = CoroutineScope(Dispatchers.IO)
+    private val sqliteHelper by lazy { LibrarySQLiteHelper(context.applicationContext) }
+    private val securityManager by lazy { SecurityManager(context.applicationContext) }
 
     override fun handleOnNewIntent(intent: Intent) {
         super.handleOnNewIntent(intent)
@@ -483,4 +492,258 @@ class IslamicLibraryPlugin : Plugin() {
         obj.put("size", size)
         return obj
     }
+
+    @PluginMethod
+    fun getSecurityStatus(call: PluginCall) {
+        val status = securityManager.getStatus()
+        val res = JSObject()
+        res.put("keystoreAvailable", status["keystoreAvailable"] as? Boolean ?: false)
+        res.put("aliasExists", status["aliasExists"] as? Boolean ?: false)
+        res.put("algorithm", status["algorithm"] as? String ?: "AES/GCM/NoPadding")
+        res.put("isDebuggable", status["isDebuggable"] as? Boolean ?: false)
+        res.put("networkCleartextAllowed", status["networkCleartextAllowed"] as? Boolean ?: false)
+        call.resolve(res)
+    }
+
+    @PluginMethod
+    fun encryptVaultEntry(call: PluginCall) {
+        val aliasKey = call.getString("aliasKey") ?: "default"
+        val plaintext = call.getString("plaintext")
+        if (plaintext == null) {
+            call.reject("النص المطلوب تشفيره مفقود")
+            return
+        }
+        try {
+            val (cipher, iv) = securityManager.encrypt(aliasKey, plaintext)
+            val res = JSObject()
+            res.put("ciphertextBase64", cipher)
+            res.put("ivBase64", iv)
+            call.resolve(res)
+        } catch (e: Exception) {
+            call.reject("فشل التشفير عبر Android Keystore: ${e.localizedMessage}")
+        }
+    }
+
+    @PluginMethod
+    fun decryptVaultEntry(call: PluginCall) {
+        val aliasKey = call.getString("aliasKey") ?: "default"
+        val cipher = call.getString("ciphertextBase64")
+        val iv = call.getString("ivBase64")
+        if (cipher.isNullOrBlank() || iv.isNullOrBlank()) {
+            call.reject("بيانات التشفير ناقصة")
+            return
+        }
+        try {
+            val plaintext = securityManager.decrypt(aliasKey, cipher, iv)
+            val res = JSObject()
+            res.put("plaintext", plaintext)
+            call.resolve(res)
+        } catch (e: Exception) {
+            call.reject("فشل فك التشفير: ${e.localizedMessage}")
+        }
+    }
+
+    @PluginMethod
+    fun openInternalBrowser(call: PluginCall) {
+        val url = call.getString("url")
+        if (url.isNullOrBlank()) {
+            call.reject("الرابط مطلوب لفتح المتصفح الداخلي")
+            return
+        }
+        val intent = Intent(context, InternalBrowserActivity::class.java).apply {
+            putExtra(InternalBrowserActivity.EXTRA_URL, url)
+        }
+        startActivityForResult(call, intent, "handleInternalBrowserReturn")
+    }
+
+    @ActivityCallback
+    private fun handleInternalBrowserReturn(call: PluginCall?, result: ActivityResult) {
+        if (call == null) return
+        val data = result.data
+        val res = JSObject()
+        res.put("action", data?.getStringExtra(InternalBrowserActivity.RESULT_ACTION) ?: "closed")
+        data?.getStringExtra(InternalBrowserActivity.RESULT_PDF_URL)?.let { res.put("pdfUrl", it) }
+        data?.getStringExtra(InternalBrowserActivity.RESULT_TITLE)?.let { res.put("title", it) }
+        data?.getStringExtra(InternalBrowserActivity.RESULT_FINAL_URL)?.let { res.put("finalUrl", it) }
+        call.resolve(res)
+    }
+
+    @PluginMethod
+    fun startNativeDownload(call: PluginCall) {
+        val url = call.getString("url")
+        val fileName = call.getString("fileName") ?: "islamic_book_${System.currentTimeMillis()}.pdf"
+        val title = call.getString("title") ?: fileName
+        if (url.isNullOrBlank() || (!url.startsWith("https://") && !url.startsWith("http://"))) {
+            call.reject("رابط التنزيل غير صالح")
+            return
+        }
+        try {
+            val dm = context.getSystemService(Context.DOWNLOAD_SERVICE) as DownloadManager
+            val request = DownloadManager.Request(Uri.parse(url))
+                .setTitle(title)
+                .setDescription("تنزيل كتاب للمكتبة الإسلامية")
+                .setNotificationVisibility(DownloadManager.Request.VISIBILITY_VISIBLE_NOTIFY_COMPLETED)
+                .setDestinationInExternalFilesDir(
+                    context,
+                    Environment.DIRECTORY_DOWNLOADS,
+                    fileName
+                )
+            val downloadId = dm.enqueue(request)
+            val destFile = File(
+                context.getExternalFilesDir(Environment.DIRECTORY_DOWNLOADS),
+                fileName
+            )
+            sqliteHelper.recordDownloadJob("dl-$downloadId", title, url, downloadId, "running")
+            sqliteHelper.appendOperationLog("DownloadManager", "info", "بدء تنزيل أصلي: $title")
+
+            val res = JSObject()
+            res.put("downloadId", downloadId)
+            res.put("destinationPath", destFile.absolutePath)
+            call.resolve(res)
+        } catch (e: Exception) {
+            call.reject("فشل بدء DownloadManager: ${e.localizedMessage}")
+        }
+    }
+
+    @PluginMethod
+    fun getNativeDownloadStatus(call: PluginCall) {
+        val downloadId = call.getLong("downloadId")
+        if (downloadId == null) {
+            call.reject("downloadId مطلوب")
+            return
+        }
+        val dm = context.getSystemService(Context.DOWNLOAD_SERVICE) as DownloadManager
+        val query = DownloadManager.Query().setFilterById(downloadId)
+        dm.query(query)?.use { cursor ->
+            if (!cursor.moveToFirst()) {
+                val res = JSObject()
+                res.put("status", "failed")
+                res.put("bytesDownloaded", 0)
+                res.put("totalBytes", 0)
+                res.put("reason", "لم يتم العثور على مهمة التنزيل")
+                call.resolve(res)
+                return
+            }
+            val statusCode = cursor.getInt(cursor.getColumnIndexOrThrow(DownloadManager.COLUMN_STATUS))
+            val downloaded = cursor.getLong(cursor.getColumnIndexOrThrow(DownloadManager.COLUMN_BYTES_DOWNLOADED_SO_FAR))
+            val total = cursor.getLong(cursor.getColumnIndexOrThrow(DownloadManager.COLUMN_TOTAL_SIZE_BYTES))
+            val localUriIdx = cursor.getColumnIndex(DownloadManager.COLUMN_LOCAL_URI)
+            val localUri = if (localUriIdx >= 0) cursor.getString(localUriIdx) else null
+            val reasonIdx = cursor.getColumnIndex(DownloadManager.COLUMN_REASON)
+            val reasonCode = if (reasonIdx >= 0) cursor.getInt(reasonIdx) else 0
+
+            val statusName = when (statusCode) {
+                DownloadManager.STATUS_PENDING -> "pending"
+                DownloadManager.STATUS_RUNNING -> "running"
+                DownloadManager.STATUS_PAUSED -> "paused"
+                DownloadManager.STATUS_SUCCESSFUL -> "successful"
+                else -> "failed"
+            }
+
+            val res = JSObject()
+            res.put("status", statusName)
+            res.put("bytesDownloaded", downloaded)
+            res.put("totalBytes", total)
+            if (localUri != null) res.put("localUri", localUri)
+            if (statusName == "failed") res.put("reason", "رمز فشل التنزيل: $reasonCode")
+            call.resolve(res)
+            return
+        }
+        call.reject("تعذر الاستعلام عن DownloadManager")
+    }
+
+    @PluginMethod
+    fun scheduleBackgroundWork(call: PluginCall) {
+        val taskId = call.getString("taskId") ?: "default_sync"
+        val taskKind = call.getString("taskKind") ?: "rescan-storage"
+        val intervalHours = (call.getInt("intervalHours") ?: 12).coerceAtLeast(1).toLong()
+        val uniqueWorkName = "islamic_lib_task_$taskId"
+
+        val input = Data.Builder()
+            .putString("taskId", taskId)
+            .putString("taskKind", taskKind)
+            .build()
+
+        val request = PeriodicWorkRequestBuilder<LibrarySyncWorker>(intervalHours, TimeUnit.HOURS)
+            .setInputData(input)
+            .build()
+
+        WorkManager.getInstance(context.applicationContext).enqueueUniquePeriodicWork(
+            uniqueWorkName,
+            ExistingPeriodicWorkPolicy.UPDATE,
+            request
+        )
+        sqliteHelper.upsertScheduledTask(taskId, taskKind, intervalHours.toInt(), true)
+
+        val res = JSObject()
+        res.put("scheduled", true)
+        res.put("uniqueWorkName", uniqueWorkName)
+        call.resolve(res)
+    }
+
+    @PluginMethod
+    fun cancelBackgroundWork(call: PluginCall) {
+        val taskId = call.getString("taskId") ?: "default_sync"
+        val uniqueWorkName = "islamic_lib_task_$taskId"
+        WorkManager.getInstance(context.applicationContext).cancelUniqueWork(uniqueWorkName)
+        val res = JSObject()
+        res.put("cancelled", true)
+        call.resolve(res)
+    }
+
+    @PluginMethod
+    fun syncBookToSqlite(call: PluginCall) {
+        val id = call.getString("id") ?: return call.reject("id مطلوب")
+        val title = call.getString("title") ?: "كتاب"
+        val author = call.getString("author") ?: "غير محدد"
+        val categoryId = call.getString("categoryId") ?: "general-islamic"
+        val pageCount = call.getInt("pageCount") ?: 0
+        val fileSize = call.getLong("fileSize") ?: 0L
+        val fileName = call.getString("fileName") ?: "$id.pdf"
+        val relativePath = call.getString("relativePath") ?: fileName
+        val sha256 = call.getString("sha256") ?: ""
+
+        ioScope.launch {
+            sqliteHelper.upsertBook(
+                id = id,
+                title = title,
+                author = author,
+                categoryId = categoryId,
+                pageCount = pageCount,
+                fileSize = fileSize,
+                fileName = fileName,
+                relativePath = relativePath,
+                sha256 = sha256
+            )
+            val res = JSObject()
+            res.put("synced", true)
+            call.resolve(res)
+        }
+    }
+
+    @PluginMethod
+    fun getSqliteStats(call: PluginCall) {
+        ioScope.launch {
+            val stats = sqliteHelper.readStats(context.applicationContext)
+            val res = JSObject()
+            res.put("booksCount", stats.booksCount)
+            res.put("downloadsCount", stats.downloadsCount)
+            res.put("tasksCount", stats.tasksCount)
+            res.put("logsCount", stats.logsCount)
+            res.put("dbPath", stats.dbPath)
+            call.resolve(res)
+        }
+    }
+
+    @PluginMethod
+    fun postLocalNotification(call: PluginCall) {
+        val title = call.getString("title") ?: "المكتبة الإسلامية"
+        val body = call.getString("body") ?: ""
+        val channelId = call.getString("channelId") ?: LibraryNotificationHelper.DEFAULT_CHANNEL_ID
+        val posted = LibraryNotificationHelper.postNotification(context.applicationContext, title, body, channelId)
+        val res = JSObject()
+        res.put("posted", posted)
+        call.resolve(res)
+    }
 }
+

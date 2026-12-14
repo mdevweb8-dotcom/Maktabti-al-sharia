@@ -45,6 +45,68 @@ export interface IslamicLibraryNativePlugin {
   getPendingSharedPdfs: () => Promise<{
     items: Array<{ uri: string; name: string; size: number }>;
   }>;
+  getSecurityStatus: () => Promise<{
+    keystoreAvailable: boolean;
+    aliasExists: boolean;
+    algorithm: string;
+    isDebuggable: boolean;
+    networkCleartextAllowed: boolean;
+  }>;
+  encryptVaultEntry: (opts: { aliasKey: string; plaintext: string }) => Promise<{
+    ciphertextBase64: string;
+    ivBase64: string;
+  }>;
+  decryptVaultEntry: (opts: {
+    aliasKey: string;
+    ciphertextBase64: string;
+    ivBase64: string;
+  }) => Promise<{ plaintext: string }>;
+  openInternalBrowser: (opts: { url: string; allowedDomains: string[] }) => Promise<{
+    action: 'closed' | 'download_pdf' | 'page_opened';
+    pdfUrl?: string;
+    title?: string;
+    finalUrl?: string;
+  }>;
+  startNativeDownload: (opts: { url: string; fileName: string; title: string }) => Promise<{
+    downloadId: number;
+    destinationPath: string;
+  }>;
+  getNativeDownloadStatus: (opts: { downloadId: number }) => Promise<{
+    status: 'pending' | 'running' | 'paused' | 'successful' | 'failed';
+    bytesDownloaded: number;
+    totalBytes: number;
+    localUri?: string;
+    reason?: string;
+  }>;
+  scheduleBackgroundWork: (opts: {
+    taskId: string;
+    taskKind: string;
+    intervalHours: number;
+  }) => Promise<{ scheduled: boolean; uniqueWorkName: string }>;
+  cancelBackgroundWork: (opts: { taskId: string }) => Promise<{ cancelled: boolean }>;
+  syncBookToSqlite: (opts: {
+    id: string;
+    title: string;
+    author: string;
+    categoryId: string;
+    pageCount: number;
+    fileSize: number;
+    fileName: string;
+    relativePath: string;
+    sha256: string;
+  }) => Promise<{ synced: boolean }>;
+  getSqliteStats: () => Promise<{
+    booksCount: number;
+    downloadsCount: number;
+    tasksCount: number;
+    logsCount: number;
+    dbPath: string;
+  }>;
+  postLocalNotification: (opts: {
+    title: string;
+    body: string;
+    channelId?: string;
+  }) => Promise<{ posted: boolean }>;
   addListener?: (
     eventName: 'sharedPdfsReceived',
     listenerFunc: (data: { items: Array<{ uri: string; name: string; size: number }> }) => void
@@ -92,7 +154,8 @@ export function detectEnvironmentCapabilities(): NativeEnvironmentCapabilities {
     supportsDirectorySAF: isNativeAndroid,
     isNativeAndroid,
     maktabDiagnosticSummary: isNativeAndroid
-      ? 'جسر Android الأصلي نشط: عند منح إذن الوصول الكامل لذاكرة التخزين (MANAGE_EXTERNAL_STORAGE) يتم فحص جميع المجلدات المشتركة بما فيها مجلدات تطبيق مكتب إن وُجدت في التخزين المشترك، مع دعم ACTION_SEND ومزودي الوثائق.'
-      : 'وضع الويب المحلي نشط: المتصفح لا يمنح صلاحية الوصول الكامل للذاكرة الداخلية لأسباب أمنية، بينما في نسخة Android APK يطلب التطبيق إذن الوصول الكامل لذاكرة التخزين ويفحص جميع ملفات PDF تلقائياً.',
+      ? 'جسر Android الأصلي نشط: يدعم فحص الذاكرة الكاملة (MANAGE_EXTERNAL_STORAGE) وSQLite وAndroid Keystore وDownloadManager وWorkManager وWebView الداخلي.'
+      : 'وضع الويب المحلي نشط: يدعم IndexedDB وخادم Express للبحث والذكاء الاصطناعي وتنزيل PDF، بينما يتاح الجسر الأصلي الكامل في نسخة Android APK.',
   };
 }
+

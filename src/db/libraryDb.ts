@@ -1,15 +1,24 @@
 import type {
+  AiChatMessage,
+  AiProviderConfig,
+  ApiUsageRecord,
   BookNoteRecord,
   BookmarkRecord,
   BookPagesRecord,
   BookRecord,
+  BrowserBookmark,
+  DownloadItemRecord,
   FolderSource,
+  OperationLogRecord,
   ScanDiffReport,
+  ScheduledTaskRecord,
+  SecurityPolicyConfig,
+  TaskExecutionLog,
   UserSettings,
 } from '../types/library';
 
 const DB_NAME = 'islamic_smart_library_db';
-const DB_VERSION = 2;
+const DB_VERSION = 3;
 
 export const DEFAULT_USER_SETTINGS: UserSettings = {
   id: 'user_settings',
@@ -69,6 +78,30 @@ function openDB(): Promise<IDBDatabase> {
       }
       if (!db.objectStoreNames.contains('shared_inbox')) {
         db.createObjectStore('shared_inbox', { keyPath: 'id' });
+      }
+      if (!db.objectStoreNames.contains('downloads')) {
+        db.createObjectStore('downloads', { keyPath: 'id' });
+      }
+      if (!db.objectStoreNames.contains('scheduled_tasks')) {
+        db.createObjectStore('scheduled_tasks', { keyPath: 'id' });
+      }
+      if (!db.objectStoreNames.contains('task_logs')) {
+        db.createObjectStore('task_logs', { keyPath: 'id' });
+      }
+      if (!db.objectStoreNames.contains('ai_providers')) {
+        db.createObjectStore('ai_providers', { keyPath: 'id' });
+      }
+      if (!db.objectStoreNames.contains('api_usage')) {
+        db.createObjectStore('api_usage', { keyPath: 'id' });
+      }
+      if (!db.objectStoreNames.contains('operation_logs')) {
+        db.createObjectStore('operation_logs', { keyPath: 'id' });
+      }
+      if (!db.objectStoreNames.contains('ai_messages')) {
+        db.createObjectStore('ai_messages', { keyPath: 'id' });
+      }
+      if (!db.objectStoreNames.contains('browser_bookmarks')) {
+        db.createObjectStore('browser_bookmarks', { keyPath: 'id' });
       }
     };
     request.onsuccess = () => resolve(request.result);
@@ -265,6 +298,23 @@ export const libraryDb = {
     );
   },
 
+  async getSecurityPolicy(): Promise<SecurityPolicyConfig | null> {
+    const row = await runTx('meta', 'readonly', (tx) =>
+      reqToPromise(
+        tx.objectStore('meta').get('security_policy') as IDBRequest<
+          { key: string; value: SecurityPolicyConfig } | undefined
+        >
+      )
+    );
+    return row?.value ?? null;
+  },
+
+  async saveSecurityPolicy(policy: SecurityPolicyConfig): Promise<void> {
+    await runTx('meta', 'readwrite', (tx) =>
+      tx.objectStore('meta').put({ key: 'security_policy', value: policy })
+    );
+  },
+
   async getSharedInboxItems(): Promise<SharedInboxItem[]> {
     return runTx('shared_inbox', 'readonly', (tx) =>
       reqToPromise(tx.objectStore('shared_inbox').getAll() as IDBRequest<SharedInboxItem[]>)
@@ -273,6 +323,128 @@ export const libraryDb = {
 
   async clearSharedInboxItem(id: string): Promise<void> {
     await runTx('shared_inbox', 'readwrite', (tx) => tx.objectStore('shared_inbox').delete(id));
+  },
+
+  // Downloads
+  async getAllDownloads(): Promise<DownloadItemRecord[]> {
+    const rows = await runTx('downloads', 'readonly', (tx) =>
+      reqToPromise(tx.objectStore('downloads').getAll() as IDBRequest<DownloadItemRecord[]>)
+    );
+    return rows.sort((a, b) => b.createdAt - a.createdAt);
+  },
+
+  async saveDownload(item: DownloadItemRecord): Promise<void> {
+    await runTx('downloads', 'readwrite', (tx) => tx.objectStore('downloads').put(item));
+  },
+
+  async deleteDownload(id: string): Promise<void> {
+    await runTx('downloads', 'readwrite', (tx) => tx.objectStore('downloads').delete(id));
+  },
+
+  // Scheduled Tasks & Logs
+  async getAllScheduledTasks(): Promise<ScheduledTaskRecord[]> {
+    return runTx('scheduled_tasks', 'readonly', (tx) =>
+      reqToPromise(tx.objectStore('scheduled_tasks').getAll() as IDBRequest<ScheduledTaskRecord[]>)
+    );
+  },
+
+  async saveScheduledTask(task: ScheduledTaskRecord): Promise<void> {
+    await runTx('scheduled_tasks', 'readwrite', (tx) => tx.objectStore('scheduled_tasks').put(task));
+  },
+
+  async deleteScheduledTask(id: string): Promise<void> {
+    await runTx('scheduled_tasks', 'readwrite', (tx) => tx.objectStore('scheduled_tasks').delete(id));
+  },
+
+  async getAllTaskLogs(): Promise<TaskExecutionLog[]> {
+    const rows = await runTx('task_logs', 'readonly', (tx) =>
+      reqToPromise(tx.objectStore('task_logs').getAll() as IDBRequest<TaskExecutionLog[]>)
+    );
+    return rows.sort((a, b) => b.startedAt - a.startedAt);
+  },
+
+  async saveTaskLog(log: TaskExecutionLog): Promise<void> {
+    await runTx('task_logs', 'readwrite', (tx) => tx.objectStore('task_logs').put(log));
+  },
+
+  async clearTaskLogs(): Promise<void> {
+    await runTx('task_logs', 'readwrite', (tx) => tx.objectStore('task_logs').clear());
+  },
+
+  // AI Providers, Chat & Usage
+  async getAllAiProviders(): Promise<AiProviderConfig[]> {
+    return runTx('ai_providers', 'readonly', (tx) =>
+      reqToPromise(tx.objectStore('ai_providers').getAll() as IDBRequest<AiProviderConfig[]>)
+    );
+  },
+
+  async saveAiProvider(provider: AiProviderConfig): Promise<void> {
+    await runTx('ai_providers', 'readwrite', (tx) => tx.objectStore('ai_providers').put(provider));
+  },
+
+  async getAllApiUsage(): Promise<ApiUsageRecord[]> {
+    const rows = await runTx('api_usage', 'readonly', (tx) =>
+      reqToPromise(tx.objectStore('api_usage').getAll() as IDBRequest<ApiUsageRecord[]>)
+    );
+    return rows.sort((a, b) => b.timestamp - a.timestamp);
+  },
+
+  async saveApiUsage(record: ApiUsageRecord): Promise<void> {
+    await runTx('api_usage', 'readwrite', (tx) => tx.objectStore('api_usage').put(record));
+  },
+
+  async clearApiUsage(): Promise<void> {
+    await runTx('api_usage', 'readwrite', (tx) => tx.objectStore('api_usage').clear());
+  },
+
+  async getAllAiMessages(): Promise<AiChatMessage[]> {
+    const rows = await runTx('ai_messages', 'readonly', (tx) =>
+      reqToPromise(tx.objectStore('ai_messages').getAll() as IDBRequest<AiChatMessage[]>)
+    );
+    return rows.sort((a, b) => a.createdAt - b.createdAt);
+  },
+
+  async saveAiMessage(msg: AiChatMessage): Promise<void> {
+    await runTx('ai_messages', 'readwrite', (tx) => tx.objectStore('ai_messages').put(msg));
+  },
+
+  async clearAiMessages(): Promise<void> {
+    await runTx('ai_messages', 'readwrite', (tx) => tx.objectStore('ai_messages').clear());
+  },
+
+  // Operation Logs
+  async getAllOperationLogs(): Promise<OperationLogRecord[]> {
+    const rows = await runTx('operation_logs', 'readonly', (tx) =>
+      reqToPromise(tx.objectStore('operation_logs').getAll() as IDBRequest<OperationLogRecord[]>)
+    );
+    return rows.sort((a, b) => b.timestamp - a.timestamp);
+  },
+
+  async saveOperationLog(log: OperationLogRecord): Promise<void> {
+    await runTx('operation_logs', 'readwrite', (tx) => tx.objectStore('operation_logs').put(log));
+  },
+
+  async clearOperationLogs(): Promise<void> {
+    await runTx('operation_logs', 'readwrite', (tx) => tx.objectStore('operation_logs').clear());
+  },
+
+  // Browser Bookmarks
+  async getAllBrowserBookmarks(): Promise<BrowserBookmark[]> {
+    return runTx('browser_bookmarks', 'readonly', (tx) =>
+      reqToPromise(tx.objectStore('browser_bookmarks').getAll() as IDBRequest<BrowserBookmark[]>)
+    );
+  },
+
+  async saveBrowserBookmark(bookmark: BrowserBookmark): Promise<void> {
+    await runTx('browser_bookmarks', 'readwrite', (tx) =>
+      tx.objectStore('browser_bookmarks').put(bookmark)
+    );
+  },
+
+  async deleteBrowserBookmark(id: string): Promise<void> {
+    await runTx('browser_bookmarks', 'readwrite', (tx) =>
+      tx.objectStore('browser_bookmarks').delete(id)
+    );
   },
 
   async clearAllLibraryData(): Promise<void> {
@@ -294,3 +466,4 @@ export const libraryDb = {
     });
   },
 };
+

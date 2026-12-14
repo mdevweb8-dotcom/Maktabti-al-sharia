@@ -1,11 +1,15 @@
 import {
+  Bot,
   CheckCircle2,
+  Cpu,
   Download,
   FlaskConical,
   Moon,
   Play,
+  RefreshCw,
   RotateCcw,
   ShieldAlert,
+  ShieldCheck,
   Sun,
   XCircle,
 } from 'lucide-react';
@@ -17,12 +21,22 @@ import { usePWAInstall } from '../hooks/usePWAInstall';
 import { detectEnvironmentCapabilities } from '../native/androidBridge';
 
 export const SettingsScreen: React.FC = () => {
-  const { settings, setTheme, updateSettings, navigateTo, resetLibrary } = useLibrary();
+  const {
+    settings,
+    setTheme,
+    updateSettings,
+    navigateTo,
+    resetLibrary,
+    serverHealth,
+    refreshServerHealth,
+    activeAiProvider,
+  } = useLibrary();
   const { isInstallable, isInstalled, install } = usePWAInstall();
   const env = detectEnvironmentCapabilities();
 
   const [testResults, setTestResults] = useState<AcceptanceTestResult[] | null>(null);
   const [runningTests, setRunningTests] = useState(false);
+  const [checkingHealth, setCheckingHealth] = useState(false);
   const [confirmReset, setConfirmReset] = useState(false);
 
   const handleRunTests = async () => {
@@ -32,11 +46,124 @@ export const SettingsScreen: React.FC = () => {
     setRunningTests(false);
   };
 
+  const handleCheckHealth = async () => {
+    setCheckingHealth(true);
+    try {
+      await refreshServerHealth();
+    } finally {
+      setCheckingHealth(false);
+    }
+  };
+
   return (
     <AppShell title="الإعدادات والاختبارات">
       <div className="space-y-6">
-        {/* Quick Navigation Shortcuts to Management Screens */}
-        <section className="grid gap-3 sm:grid-cols-3">
+        {/* AI Assistant & Server-Side Gemini / Groq Status Card */}
+        <section className="rounded-3xl border border-[#C59B3B]/35 bg-white p-5 space-y-4 dark:border-[#D8B25C]/25 dark:bg-[#111E19]">
+          <div className="flex flex-wrap items-start justify-between gap-3">
+            <div className="flex items-start gap-2.5">
+              <div className="flex h-10 w-10 shrink-0 items-center justify-center rounded-xl bg-[#0E4D3A]/10 text-[#0E4D3A] dark:bg-[#2FA37C]/15 dark:text-[#63C7A3]">
+                <Bot className="h-5 w-5" />
+              </div>
+              <div>
+                <h2 className="font-classical text-base font-bold">
+                  المساعد الذكي وتهيئة Gemini و Groq
+                </h2>
+                <p className="text-xs text-[#5C6E67] dark:text-[#8EA199]">
+                  النموذج النشط حالياً: <strong>{activeAiProvider.name}</strong>
+                </p>
+              </div>
+            </div>
+
+            <button
+              type="button"
+              onClick={handleCheckHealth}
+              disabled={checkingHealth}
+              className="inline-flex min-h-[38px] items-center gap-1.5 rounded-xl border border-[#0E4D3A]/18 px-3 py-1.5 text-xs font-semibold text-[#0E4D3A] dark:border-[#D8B25C]/25 dark:text-[#D8B25C]"
+            >
+              <RefreshCw className={`h-3.5 w-3.5 ${checkingHealth ? 'animate-spin' : ''}`} />
+              <span>فحص الخادم</span>
+            </button>
+          </div>
+
+          <div className="grid gap-2.5 sm:grid-cols-2">
+            <div className="flex items-center justify-between rounded-2xl bg-[#FBF9F4] px-3.5 py-2.5 text-xs dark:bg-[#15251F]">
+              <span className="font-semibold">Gemini API</span>
+              <span
+                className={`font-bold ${
+                  serverHealth.hasGeminiKey
+                    ? 'text-[#0E4D3A] dark:text-[#63C7A3]'
+                    : 'text-[#9A6B21] dark:text-[#D8B25C]'
+                }`}
+              >
+                {serverHealth.hasGeminiKey
+                  ? `مهيأ (${serverHealth.geminiSlotCount ?? 1} مسار)`
+                  : 'غير مهيأ على الخادم'}
+              </span>
+            </div>
+            <div className="flex items-center justify-between rounded-2xl bg-[#FBF9F4] px-3.5 py-2.5 text-xs dark:bg-[#15251F]">
+              <span className="font-semibold">Groq API (Llama)</span>
+              <span
+                className={`font-bold ${
+                  serverHealth.hasGroqKey
+                    ? 'text-[#0E4D3A] dark:text-[#63C7A3]'
+                    : 'text-[#9A6B21] dark:text-[#D8B25C]'
+                }`}
+              >
+                {serverHealth.hasGroqKey
+                  ? `مهيأ (${serverHealth.groqSlotCount ?? 1} مسار)`
+                  : 'اختياري — غير مهيأ'}
+              </span>
+            </div>
+          </div>
+
+          <div className="rounded-2xl bg-[#FBF9F4] p-3.5 text-xs leading-relaxed text-[#4E615A] dark:bg-[#15251F] dark:text-[#A4B6AF]">
+            <div className="flex items-center gap-1.5 font-bold text-[#0E4D3A] dark:text-[#63C7A3]">
+              <ShieldCheck className="h-4 w-4" />
+              <span>أين تُضاف مفاتيح Gemini و Groq بأمان؟</span>
+            </div>
+            <p className="mt-1">
+              لأسباب أمنية ومنعاً لكشف المفاتيح في المتصفح، لا توجد حقول لإدخال مفاتيح API داخل
+              واجهة التطبيق؛ بل تُضاف حصرياً عبر لوحة{' '}
+              <code className="font-mono font-semibold">Settings &gt; Secrets</code> في الخادم
+              بأسماء المتغيرات{' '}
+              <code className="font-mono">GEMINI_API_KEY</code> و{' '}
+              <code className="font-mono">GEMINI_API_KEYS</code> و{' '}
+              <code className="font-mono">GROQ_API_KEY</code> و{' '}
+              <code className="font-mono">GROQ_API_KEYS</code>، ويتولى الخادم التحويل التلقائي بين
+              Gemini وGroq مع تمرير ملخص الجلسة عند نفاد الحصة أو الحظر.
+            </p>
+          </div>
+
+          <div className="flex flex-wrap gap-2.5">
+            <button
+              type="button"
+              onClick={() => navigateTo({ screen: 'ai-assistant' })}
+              className="inline-flex min-h-[42px] items-center gap-2 rounded-xl bg-[#0E4D3A] px-4 py-2 text-xs font-bold text-white transition-colors hover:bg-[#135D47] dark:bg-[#247D5E]"
+            >
+              <Bot className="h-4 w-4" />
+              <span>فتح المساعد الذكي الآن</span>
+            </button>
+            <button
+              type="button"
+              onClick={() => navigateTo({ screen: 'ai-providers' })}
+              className="inline-flex min-h-[42px] items-center gap-2 rounded-xl border border-[#0E4D3A]/18 px-4 py-2 text-xs font-semibold text-[#0E4D3A] hover:bg-[#F3EFE6] dark:border-[#D8B25C]/25 dark:text-[#D8B25C]"
+            >
+              <Cpu className="h-4 w-4" />
+              <span>اختيار النموذج (Gemini / Groq)</span>
+            </button>
+          </div>
+        </section>
+
+        {/* Quick Navigation Shortcuts to All Management & System Screens */}
+        <section className="grid gap-3 sm:grid-cols-3 lg:grid-cols-4">
+          <button
+            type="button"
+            onClick={() => navigateTo({ screen: 'ai-assistant' })}
+            className="rounded-2xl border border-[#0E4D3A]/12 bg-white p-4 text-right text-sm font-semibold transition-colors hover:border-[#0E4D3A]/35 dark:border-[#D8B25C]/15 dark:bg-[#111E19]"
+          >
+            المساعد والوكيل العلمي
+          </button>
           <button
             type="button"
             onClick={() => navigateTo({ screen: 'sources' })}
@@ -57,6 +184,69 @@ export const SettingsScreen: React.FC = () => {
             className="rounded-2xl border border-[#0E4D3A]/12 bg-white p-4 text-right text-sm font-semibold transition-colors hover:border-[#0E4D3A]/35 dark:border-[#D8B25C]/15 dark:bg-[#111E19]"
           >
             إدارة التصنيفات
+          </button>
+          <button
+            type="button"
+            onClick={() => navigateTo({ screen: 'online-search' })}
+            className="rounded-2xl border border-[#0E4D3A]/12 bg-white p-4 text-right text-sm font-semibold transition-colors hover:border-[#0E4D3A]/35 dark:border-[#D8B25C]/15 dark:bg-[#111E19]"
+          >
+            البحث عبر الإنترنت
+          </button>
+          <button
+            type="button"
+            onClick={() => navigateTo({ screen: 'internal-browser' })}
+            className="rounded-2xl border border-[#0E4D3A]/12 bg-white p-4 text-right text-sm font-semibold transition-colors hover:border-[#0E4D3A]/35 dark:border-[#D8B25C]/15 dark:bg-[#111E19]"
+          >
+            المتصفح الداخلي
+          </button>
+          <button
+            type="button"
+            onClick={() => navigateTo({ screen: 'downloads' })}
+            className="rounded-2xl border border-[#0E4D3A]/12 bg-white p-4 text-right text-sm font-semibold transition-colors hover:border-[#0E4D3A]/35 dark:border-[#D8B25C]/15 dark:bg-[#111E19]"
+          >
+            مدير التنزيلات
+          </button>
+          <button
+            type="button"
+            onClick={() => navigateTo({ screen: 'scheduled-tasks' })}
+            className="rounded-2xl border border-[#0E4D3A]/12 bg-white p-4 text-right text-sm font-semibold transition-colors hover:border-[#0E4D3A]/35 dark:border-[#D8B25C]/15 dark:bg-[#111E19]"
+          >
+            المهام المجدولة
+          </button>
+          <button
+            type="button"
+            onClick={() => navigateTo({ screen: 'task-logs' })}
+            className="rounded-2xl border border-[#0E4D3A]/12 bg-white p-4 text-right text-sm font-semibold transition-colors hover:border-[#0E4D3A]/35 dark:border-[#D8B25C]/15 dark:bg-[#111E19]"
+          >
+            سجل تنفيذ المهام
+          </button>
+          <button
+            type="button"
+            onClick={() => navigateTo({ screen: 'ai-providers' })}
+            className="rounded-2xl border border-[#0E4D3A]/12 bg-white p-4 text-right text-sm font-semibold transition-colors hover:border-[#0E4D3A]/35 dark:border-[#D8B25C]/15 dark:bg-[#111E19]"
+          >
+            إدارة النماذج (Gemini & Groq)
+          </button>
+          <button
+            type="button"
+            onClick={() => navigateTo({ screen: 'api-security' })}
+            className="rounded-2xl border border-[#0E4D3A]/12 bg-white p-4 text-right text-sm font-semibold transition-colors hover:border-[#0E4D3A]/35 dark:border-[#D8B25C]/15 dark:bg-[#111E19]"
+          >
+            الأمان وصلاحيات الشبكة
+          </button>
+          <button
+            type="button"
+            onClick={() => navigateTo({ screen: 'api-usage' })}
+            className="rounded-2xl border border-[#0E4D3A]/12 bg-white p-4 text-right text-sm font-semibold transition-colors hover:border-[#0E4D3A]/35 dark:border-[#D8B25C]/15 dark:bg-[#111E19]"
+          >
+            إحصاءات استهلاك الذكاء
+          </button>
+          <button
+            type="button"
+            onClick={() => navigateTo({ screen: 'operation-logs' })}
+            className="rounded-2xl border border-[#0E4D3A]/12 bg-white p-4 text-right text-sm font-semibold transition-colors hover:border-[#0E4D3A]/35 dark:border-[#D8B25C]/15 dark:bg-[#111E19]"
+          >
+            سجل العمليات والتدقيق
           </button>
         </section>
 

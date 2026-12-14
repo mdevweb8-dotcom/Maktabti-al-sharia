@@ -1,17 +1,29 @@
 import {
+  Activity,
+  AlertCircle,
   ArrowRight,
   BookMarked,
   BookOpen,
+  Bot,
+  CheckCircle2,
+  Clock,
   Compass,
+  Cpu,
+  Download,
+  FileSearch,
   FolderCog,
+  Globe,
   Heart,
   Home,
   Library,
+  Loader2,
   Moon,
+  ScrollText,
   Search,
   Settings,
+  ShieldCheck,
   Sun,
-  AlertCircle,
+  X,
 } from 'lucide-react';
 import React from 'react';
 import { useLibrary } from '../context/LibraryContext';
@@ -28,7 +40,8 @@ const BOTTOM_TABS: Array<{ id: ScreenId; label: string; icon: React.FC<{ classNa
   { id: 'home', label: 'الرئيسية', icon: Home },
   { id: 'sciences', label: 'العلوم', icon: Compass },
   { id: 'search', label: 'البحث', icon: Search },
-  { id: 'continue-reading', label: 'متابعة', icon: BookOpen },
+  { id: 'ai-assistant', label: 'المساعد', icon: Bot },
+  { id: 'ai-providers', label: 'النموذج', icon: Cpu },
   { id: 'settings', label: 'المزيد', icon: Settings },
 ];
 
@@ -40,12 +53,21 @@ const DESKTOP_SIDE_LINKS: Array<{
   { id: 'home', label: 'الرئيسية', icon: Home },
   { id: 'all-books', label: 'جميع الكتب', icon: Library },
   { id: 'sciences', label: 'العلوم الشرعية', icon: Compass },
-  { id: 'search', label: 'البحث الذكي', icon: Search },
+  { id: 'search', label: 'البحث المحلي', icon: Search },
   { id: 'continue-reading', label: 'متابعة القراءة', icon: BookOpen },
   { id: 'favorites', label: 'المفضلة', icon: Heart },
+  { id: 'ai-assistant', label: 'المساعد الذكي', icon: Bot },
+  { id: 'online-search', label: 'البحث الإلكتروني', icon: FileSearch },
+  { id: 'internal-browser', label: 'المتصفح الداخلي', icon: Globe },
+  { id: 'downloads', label: 'مدير التنزيلات', icon: Download },
   { id: 'unclassified', label: 'تحتاج مراجعة', icon: AlertCircle },
   { id: 'categories-admin', label: 'إدارة التصنيفات', icon: BookMarked },
   { id: 'sources', label: 'مصادر الكتب', icon: FolderCog },
+  { id: 'scheduled-tasks', label: 'المهام المجدولة', icon: Clock },
+  { id: 'ai-providers', label: 'النماذج الذكية', icon: Cpu },
+  { id: 'api-security', label: 'الأمان والصلاحيات', icon: ShieldCheck },
+  { id: 'api-usage', label: 'إحصاءات الاستهلاك', icon: Activity },
+  { id: 'operation-logs', label: 'سجل العمليات', icon: ScrollText },
   { id: 'settings', label: 'الإعدادات والاختبارات', icon: Settings },
 ];
 
@@ -55,8 +77,18 @@ export const AppShell: React.FC<AppShellProps> = ({
   children,
   headerAction,
 }) => {
-  const { currentNav, canGoBack, goBack, navigateTo, settings, setTheme, indexing, books } =
-    useLibrary();
+  const {
+    currentNav,
+    canGoBack,
+    goBack,
+    navigateTo,
+    settings,
+    setTheme,
+    indexing,
+    books,
+    downloadNotification,
+    dismissDownloadNotification,
+  } = useLibrary();
 
   const reviewCount = books.filter(
     (b) =>
@@ -200,34 +232,137 @@ export const AppShell: React.FC<AppShellProps> = ({
         </div>
       </div>
 
+      {/* Live Download Notification Toast */}
+      {downloadNotification && (
+        <aside
+          role="status"
+          aria-live="polite"
+          className="fixed top-16 left-4 right-4 z-50 mx-auto max-w-lg rounded-2xl border border-[#0E4D3A]/20 bg-white/95 p-3.5 shadow-xl backdrop-blur-md dark:border-[#D8B25C]/25 dark:bg-[#111E19]/95"
+        >
+          <div className="flex items-start gap-3">
+            <div className="mt-0.5 shrink-0">
+              {downloadNotification.status === 'completed' ? (
+                <CheckCircle2 className="h-5 w-5 text-[#0E4D3A] dark:text-[#63C7A3]" />
+              ) : downloadNotification.status === 'failed' ||
+                downloadNotification.status === 'cancelled' ? (
+                <AlertCircle className="h-5 w-5 text-red-600 dark:text-red-400" />
+              ) : (
+                <Loader2 className="h-5 w-5 animate-spin text-[#0E4D3A] dark:text-[#D8B25C]" />
+              )}
+            </div>
+            <div className="min-w-0 flex-1 space-y-1.5">
+              <div className="flex items-center justify-between gap-2">
+                <p className="truncate text-xs font-bold text-[#15221D] dark:text-[#F1F5F3]">
+                  {downloadNotification.title}
+                </p>
+                <span className="tabular-nums shrink-0 text-[11px] font-bold text-[#0E4D3A] dark:text-[#D8B25C]">
+                  {downloadNotification.progressPercent}%
+                </span>
+              </div>
+              <p className="text-[11px] leading-relaxed text-[#4E615A] dark:text-[#A4B6AF]">
+                {downloadNotification.message}
+              </p>
+              <div className="h-1.5 w-full overflow-hidden rounded-full bg-[#EFEAE0] dark:bg-[#1A2B24]">
+                <div
+                  className={`h-full rounded-full transition-all duration-300 ${
+                    downloadNotification.status === 'failed' ||
+                    downloadNotification.status === 'cancelled'
+                      ? 'bg-red-500'
+                      : 'bg-[#0E4D3A] dark:bg-[#63C7A3]'
+                  }`}
+                  style={{ width: `${Math.max(4, downloadNotification.progressPercent)}%` }}
+                />
+              </div>
+              <div className="flex flex-wrap items-center gap-2 pt-1">
+                {downloadNotification.status === 'completed' && downloadNotification.bookId && (
+                  <button
+                    type="button"
+                    onClick={() => {
+                      const bookId = downloadNotification.bookId!;
+                      dismissDownloadNotification();
+                      navigateTo({ screen: 'reader', bookId });
+                    }}
+                    className="inline-flex min-h-[30px] items-center gap-1 rounded-lg bg-[#0E4D3A] px-2.5 py-1 text-[11px] font-bold text-white dark:bg-[#247D5E]"
+                  >
+                    <BookOpen className="h-3 w-3" />
+                    <span>فتح الكتاب الآن</span>
+                  </button>
+                )}
+                <button
+                  type="button"
+                  onClick={() => navigateTo({ screen: 'downloads' })}
+                  className="inline-flex min-h-[30px] items-center gap-1 rounded-lg border border-[#0E4D3A]/18 px-2.5 py-1 text-[11px] font-semibold text-[#0E4D3A] dark:border-[#D8B25C]/25 dark:text-[#D8B25C]"
+                >
+                  <Download className="h-3 w-3" />
+                  <span>التنزيلات</span>
+                </button>
+              </div>
+            </div>
+            <button
+              type="button"
+              onClick={dismissDownloadNotification}
+              aria-label="إغلاق إشعار التنزيل"
+              className="flex h-8 w-8 shrink-0 items-center justify-center rounded-lg text-[#5C6E67] hover:bg-[#F3EFE6] dark:text-[#8EA199] dark:hover:bg-[#15251F]"
+            >
+              <X className="h-4 w-4" />
+            </button>
+          </div>
+        </aside>
+      )}
+
+      {/* Floating Action Button: Opens Dedicated Full AI Assistant Screen */}
+      {currentNav.screen !== 'ai-assistant' && (
+        <button
+          type="button"
+          onClick={() => navigateTo({ screen: 'ai-assistant' })}
+          aria-label="فتح المساعد الذكي في شاشة مستقلة"
+          className="fixed bottom-[74px] left-4 z-50 inline-flex items-center gap-2 rounded-2xl bg-[#0E4D3A] px-4 py-3 text-xs sm:text-sm font-bold text-white shadow-xl shadow-black/25 ring-2 ring-[#C59B3B]/70 transition-transform hover:scale-105 hover:bg-[#135D47] active:scale-95 dark:bg-[#1E6B50] dark:ring-[#D8B25C]/70 lg:bottom-6 lg:left-6"
+        >
+          <Bot className="h-5 w-5 text-[#F5D98A]" />
+          <span>المساعد الذكي</span>
+        </button>
+      )}
+
       {/* Mobile Fixed Bottom Navigation Bar */}
       <nav
         aria-label="التنقل الرئيسي"
         className="fixed bottom-0 left-0 right-0 z-40 border-t border-[#0E4D3A]/12 bg-[#FBF9F4]/95 backdrop-blur-md pb-safe dark:border-[#D8B25C]/15 dark:bg-[#0A1310]/95 lg:hidden"
       >
-        <div className="mx-auto grid h-15 max-w-lg grid-cols-5 items-center">
+        <div className="mx-auto grid h-15 max-w-lg grid-cols-6 items-center">
           {BOTTOM_TABS.map((tab) => {
             const Icon = tab.icon;
             const active =
               currentNav.screen === tab.id ||
               (tab.id === 'sciences' && currentNav.screen === 'science-detail') ||
+              (tab.id === 'ai-assistant' &&
+                ['online-search', 'internal-browser', 'downloads'].includes(currentNav.screen)) ||
               (tab.id === 'settings' &&
-                ['sources', 'unclassified', 'categories-admin', 'favorites', 'all-books'].includes(
-                  currentNav.screen
-                ));
+                [
+                  'sources',
+                  'unclassified',
+                  'categories-admin',
+                  'favorites',
+                  'all-books',
+                  'continue-reading',
+                  'scheduled-tasks',
+                  'task-logs',
+                  'api-security',
+                  'api-usage',
+                  'operation-logs',
+                ].includes(currentNav.screen));
             return (
               <button
                 key={tab.id}
                 type="button"
                 onClick={() => navigateTo({ screen: tab.id })}
-                className={`flex min-h-[48px] flex-col items-center justify-center gap-0.5 px-1 transition-colors ${
+                className={`flex min-h-[48px] flex-col items-center justify-center gap-0.5 px-0.5 transition-colors ${
                   active
                     ? 'text-[#0E4D3A] dark:text-[#D8B25C]'
                     : 'text-[#62756E] hover:text-[#17231E] dark:text-[#8EA199] dark:hover:text-[#ECF1EE]'
                 }`}
               >
                 <Icon className={`h-5 w-5 ${active ? 'stroke-[2.3]' : 'stroke-[1.8]'}`} />
-                <span className="text-[11px] font-medium leading-tight whitespace-nowrap">
+                <span className="text-[10px] font-medium leading-tight whitespace-nowrap">
                   {tab.label}
                 </span>
               </button>

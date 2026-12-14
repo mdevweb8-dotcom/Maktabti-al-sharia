@@ -1,8 +1,12 @@
 import {
   AlertCircle,
   BookOpen,
+  Bot,
   ChevronLeft,
+  Download,
+  FileSearch,
   FolderPlus,
+  Globe,
   Heart,
   RefreshCw,
   Search,
@@ -211,6 +215,65 @@ export const HomeScreen: React.FC = () => {
               />
             </div>
           </div>
+        </section>
+
+        {/* Smart Research & Online Discovery Quick Strip */}
+        <section className="grid grid-cols-2 gap-3 sm:grid-cols-4">
+          <button
+            type="button"
+            onClick={() => navigateTo({ screen: 'ai-assistant' })}
+            className="flex items-center gap-3 rounded-2xl border border-[#0E4D3A]/12 bg-white p-3.5 text-right transition-colors hover:border-[#0E4D3A]/35 dark:border-[#D8B25C]/15 dark:bg-[#111E19]"
+          >
+            <div className="flex h-10 w-10 shrink-0 items-center justify-center rounded-xl bg-[#0E4D3A]/10 text-[#0E4D3A] dark:bg-[#2FA37C]/15 dark:text-[#63C7A3]">
+              <Bot className="h-5 w-5" />
+            </div>
+            <div className="min-w-0">
+              <div className="truncate text-xs font-bold">المساعد العلمي</div>
+              <div className="truncate text-[11px] text-[#5C6E67] dark:text-[#8EA199]">وكيل البحث والكتب</div>
+            </div>
+          </button>
+
+          <button
+            type="button"
+            onClick={() => navigateTo({ screen: 'online-search' })}
+            className="flex items-center gap-3 rounded-2xl border border-[#0E4D3A]/12 bg-white p-3.5 text-right transition-colors hover:border-[#0E4D3A]/35 dark:border-[#D8B25C]/15 dark:bg-[#111E19]"
+          >
+            <div className="flex h-10 w-10 shrink-0 items-center justify-center rounded-xl bg-[#C59B3B]/15 text-[#9A6B21] dark:text-[#D8B25C]">
+              <FileSearch className="h-5 w-5" />
+            </div>
+            <div className="min-w-0">
+              <div className="truncate text-xs font-bold">بحث عن كتب PDF</div>
+              <div className="truncate text-[11px] text-[#5C6E67] dark:text-[#8EA199]">Archive ومصادر مفتوحة</div>
+            </div>
+          </button>
+
+          <button
+            type="button"
+            onClick={() => navigateTo({ screen: 'internal-browser' })}
+            className="flex items-center gap-3 rounded-2xl border border-[#0E4D3A]/12 bg-white p-3.5 text-right transition-colors hover:border-[#0E4D3A]/35 dark:border-[#D8B25C]/15 dark:bg-[#111E19]"
+          >
+            <div className="flex h-10 w-10 shrink-0 items-center justify-center rounded-xl bg-[#0E4D3A]/10 text-[#0E4D3A] dark:bg-[#2FA37C]/15 dark:text-[#63C7A3]">
+              <Globe className="h-5 w-5" />
+            </div>
+            <div className="min-w-0">
+              <div className="truncate text-xs font-bold">المتصفح الداخلي</div>
+              <div className="truncate text-[11px] text-[#5C6E67] dark:text-[#8EA199]">استخراج روابط PDF</div>
+            </div>
+          </button>
+
+          <button
+            type="button"
+            onClick={() => navigateTo({ screen: 'downloads' })}
+            className="flex items-center gap-3 rounded-2xl border border-[#0E4D3A]/12 bg-white p-3.5 text-right transition-colors hover:border-[#0E4D3A]/35 dark:border-[#D8B25C]/15 dark:bg-[#111E19]"
+          >
+            <div className="flex h-10 w-10 shrink-0 items-center justify-center rounded-xl bg-[#C59B3B]/15 text-[#9A6B21] dark:text-[#D8B25C]">
+              <Download className="h-5 w-5" />
+            </div>
+            <div className="min-w-0">
+              <div className="truncate text-xs font-bold">مدير التنزيلات</div>
+              <div className="truncate text-[11px] text-[#5C6E67] dark:text-[#8EA199]">فهرسة تلقائية مباشرة</div>
+            </div>
+          </button>
         </section>
 
         {/* Empty State Onboarding Callout if 0 books */}

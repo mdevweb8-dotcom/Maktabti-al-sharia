@@ -14,16 +14,54 @@ import {
   SAMPLE_ISLAMIC_BOOKS,
 } from '../engine/samplePdfGenerator';
 import { applyManualClassification, classifyBookContent } from '../engine/shariaClassifier';
+import {
+  DEFAULT_AI_PROVIDERS,
+  checkAiServerHealth,
+  ensureAiProvidersSeeded,
+  setActiveAiProvider,
+  toggleProviderOfflinePreference as updateProviderOfflinePref,
+  type ServerHealthStatus,
+} from '../modules/aiProviderManager';
+import { runAgentOrchestratorTurn } from '../modules/aiAgentOrchestrator';
+import { ensureBrowserBookmarksSeeded } from '../modules/browserAutomationEngine';
+import { executePdfDownload } from '../modules/downloadManager';
+import {
+  DEFAULT_SECURITY_POLICY,
+  getSecurityPolicy,
+  logOperation,
+  saveSecurityPolicy,
+} from '../modules/securityManager';
+import {
+  dispatchNotification,
+  requestNotificationPermissionIfNeeded,
+} from '../modules/notificationManager';
+import {
+  createScheduledTaskRecord,
+  ensureScheduledTasksSeeded,
+  executeScheduledTaskNow,
+  syncTaskWithNativeWorkManager,
+} from '../modules/taskScheduler';
 import type {
+  ActiveDownloadNotification,
+  AiChatMessage,
+  AiProviderConfig,
+  ApiUsageRecord,
   BookNoteRecord,
   BookmarkRecord,
   BookPagesRecord,
   BookRecord,
+  BrowserBookmark,
+  DownloadItemRecord,
   FolderSource,
   IndexingProgressState,
+  OperationLogRecord,
   ScanDiffReport,
+  ScheduledTaskKind,
+  ScheduledTaskRecord,
   ScreenId,
+  SecurityPolicyConfig,
   ShariaCategoryId,
+  TaskExecutionLog,
   ThemeMode,
   UserSettings,
 } from '../types/library';
@@ -97,6 +135,53 @@ interface LibraryContextValue {
   ) => Promise<void>;
   deleteNote: (id: string) => Promise<void>;
 
+  // AI, Online Search, Browser, Downloads, Tasks, Security & Logs
+  downloads: DownloadItemRecord[];
+  downloadNotification: ActiveDownloadNotification | null;
+  dismissDownloadNotification: () => void;
+  startPdfDownload: (url: string, title: string, sourceName?: string) => Promise<DownloadItemRecord>;
+  cancelPdfDownload: (id: string) => Promise<void>;
+  retryPdfDownload: (id: string) => Promise<void>;
+  removePdfDownload: (id: string) => Promise<void>;
+
+  scheduledTasks: ScheduledTaskRecord[];
+  taskLogs: TaskExecutionLog[];
+  createScheduledTask: (title: string, kind: ScheduledTaskKind, intervalHours: number) => Promise<void>;
+  toggleScheduledTask: (taskId: string) => Promise<void>;
+  runScheduledTaskNow: (taskId: string) => Promise<void>;
+  deleteScheduledTask: (taskId: string) => Promise<void>;
+  clearTaskLogs: () => Promise<void>;
+
+  aiProviders: AiProviderConfig[];
+  activeAiProvider: AiProviderConfig;
+  selectAiProvider: (providerId: string) => Promise<void>;
+  toggleProviderOfflinePreference: (providerId: string, preferOfflineFirst: boolean) => Promise<void>;
+  serverHealth: ServerHealthStatus;
+  refreshServerHealth: () => Promise<ServerHealthStatus>;
+
+  apiUsage: ApiUsageRecord[];
+  clearApiUsage: () => Promise<void>;
+
+  operationLogs: OperationLogRecord[];
+  refreshOperationLogs: () => Promise<void>;
+  clearOperationLogs: () => Promise<void>;
+
+  securityPolicy: SecurityPolicyConfig;
+  updateSecurityPolicy: (partial: Partial<SecurityPolicyConfig>) => Promise<void>;
+
+  aiMessages: AiChatMessage[];
+  isAiThinking: boolean;
+  sendAiMessage: (text: string) => Promise<void>;
+  clearAiChat: () => Promise<void>;
+
+  browserBookmarks: BrowserBookmark[];
+  addBrowserBookmark: (title: string, url: string, description: string) => Promise<void>;
+  deleteBrowserBookmark: (id: string) => Promise<void>;
+  pendingBrowserUrl: string;
+  setPendingBrowserUrl: (url: string) => void;
+  pendingOnlineQuery: string;
+  setPendingOnlineQuery: (q: string) => void;
+
   // Diagnostics
   resetLibrary: () => Promise<void>;
 }
@@ -123,10 +208,43 @@ export const LibraryProvider: React.FC<{ children: React.ReactNode }> = ({ child
     lastReport: null,
   });
 
+  const [downloads, setDownloads] = useState<DownloadItemRecord[]>([]);
+  const [downloadNotification, setDownloadNotification] =
+    useState<ActiveDownloadNotification | null>(null);
+  const [scheduledTasks, setScheduledTasks] = useState<ScheduledTaskRecord[]>([]);
+  const [taskLogs, setTaskLogs] = useState<TaskExecutionLog[]>([]);
+  const [aiProviders, setAiProviders] = useState<AiProviderConfig[]>(DEFAULT_AI_PROVIDERS);
+  const [serverHealth, setServerHealth] = useState<ServerHealthStatus>({
+    reachable: false,
+    hasGeminiKey: false,
+    defaultModel: 'gemini-4-hydrogen',
+    supportedModels: [],
+    checkedAt: 0,
+  });
+  const [apiUsage, setApiUsage] = useState<ApiUsageRecord[]>([]);
+  const [operationLogs, setOperationLogs] = useState<OperationLogRecord[]>([]);
+  const [securityPolicy, setSecurityPolicy] = useState<SecurityPolicyConfig>(DEFAULT_SECURITY_POLICY);
+  const [aiMessages, setAiMessages] = useState<AiChatMessage[]>([]);
+  const [isAiThinking, setIsAiThinking] = useState(false);
+  const [browserBookmarks, setBrowserBookmarks] = useState<BrowserBookmark[]>([]);
+  const [pendingBrowserUrl, setPendingBrowserUrl] = useState(
+    'https://archive.org/details/islamic_books'
+  );
+  const [pendingOnlineQuery, setPendingOnlineQuery] = useState('');
+
+  const downloadControllersRef = useRef<Map<string, AbortController>>(new Map());
   const booksRef = useRef<BookRecord[]>([]);
   booksRef.current = books;
+  const pagesRef = useRef<Map<string, BookPagesRecord>>(new Map());
+  pagesRef.current = pagesByBook;
   const settingsRef = useRef<UserSettings>(settings);
   settingsRef.current = settings;
+  const securityPolicyRef = useRef<SecurityPolicyConfig>(securityPolicy);
+  securityPolicyRef.current = securityPolicy;
+  const aiMessagesRef = useRef<AiChatMessage[]>(aiMessages);
+  aiMessagesRef.current = aiMessages;
+  const aiProvidersRef = useRef<AiProviderConfig[]>(aiProviders);
+  aiProvidersRef.current = aiProviders;
 
   // Apply theme class cleanly to <html>
   useEffect(() => {
@@ -161,12 +279,36 @@ export const LibraryProvider: React.FC<{ children: React.ReactNode }> = ({ child
   }, []);
 
   const refreshFromDb = useCallback(async () => {
-    const [allBooks, allPages, allSources, userSettings, lastReport] = await Promise.all([
+    const [
+      allBooks,
+      allPages,
+      allSources,
+      userSettings,
+      lastReport,
+      allDownloads,
+      seededTasks,
+      allTaskLogs,
+      seededProviders,
+      allUsage,
+      allOpLogs,
+      policy,
+      allMsgs,
+      seededBookmarks,
+    ] = await Promise.all([
       libraryDb.getAllBooks(),
       libraryDb.getAllBookPages(),
       libraryDb.getAllFolderSources(),
       libraryDb.getSettings(),
       libraryDb.getLastScanReport(),
+      libraryDb.getAllDownloads(),
+      ensureScheduledTasksSeeded(),
+      libraryDb.getAllTaskLogs(),
+      ensureAiProvidersSeeded(),
+      libraryDb.getAllApiUsage(),
+      libraryDb.getAllOperationLogs(),
+      getSecurityPolicy(),
+      libraryDb.getAllAiMessages(),
+      ensureBrowserBookmarksSeeded(),
     ]);
 
     const pageMap = new Map<string, BookPagesRecord>();
@@ -179,6 +321,35 @@ export const LibraryProvider: React.FC<{ children: React.ReactNode }> = ({ child
     setSources(allSources);
     setSettings(userSettings);
     setIndexing((prev) => ({ ...prev, lastReport }));
+    setDownloads(allDownloads);
+    setScheduledTasks(seededTasks);
+    setTaskLogs(allTaskLogs);
+    setAiProviders(seededProviders);
+    setApiUsage(allUsage);
+    setOperationLogs(allOpLogs);
+    setSecurityPolicy(policy);
+    setAiMessages(allMsgs);
+    setBrowserBookmarks(seededBookmarks);
+
+    const nativePlugin = getNativeLibraryPlugin();
+    if (nativePlugin && allBooks.length > 0) {
+      for (const b of allBooks.slice(0, 60)) {
+        nativePlugin
+          .syncBookToSqlite({
+            id: b.id,
+            title: b.title,
+            author: b.author,
+            categoryId: b.primaryCategoryId,
+            pageCount: b.pageCount,
+            fileSize: b.fileSize,
+            fileName: b.fileName,
+            relativePath: b.relativePath,
+            sha256: b.sha256,
+          })
+          .catch(() => undefined);
+      }
+    }
+
     return { allBooks, allSources, userSettings };
   }, []);
 
@@ -316,10 +487,31 @@ export const LibraryProvider: React.FC<{ children: React.ReactNode }> = ({ child
     let removeShareListener: (() => Promise<void>) | undefined;
 
     async function init() {
-      // Register offline Service Worker
+      // Purge stale Service Worker caches & register updated SW
+      if ('caches' in window) {
+        caches
+          .keys()
+          .then((keys) =>
+            Promise.all(
+              keys
+                .filter((k) => k === 'islamic-library-v1' || k === 'islamic-library-v2')
+                .map((k) => caches.delete(k))
+            )
+          )
+          .catch(() => undefined);
+      }
       if ('serviceWorker' in navigator) {
-        navigator.serviceWorker.register('/sw.js').catch(() => {
-          // Non-fatal in preview environments that block SW
+        navigator.serviceWorker
+          .register('/sw.js')
+          .then((reg) => reg.update().catch(() => undefined))
+          .catch(() => {
+            // Non-fatal in preview environments that block SW
+          });
+        navigator.serviceWorker.addEventListener('controllerchange', () => {
+          if (!sessionStorage.getItem('islamic_lib_sw_refreshed_v3')) {
+            sessionStorage.setItem('islamic_lib_sw_refreshed_v3', '1');
+            window.location.reload();
+          }
         });
       }
 
@@ -377,6 +569,9 @@ export const LibraryProvider: React.FC<{ children: React.ReactNode }> = ({ child
       const requestedScreen = params.get('screen') as ScreenId | null;
 
       setIsInitialized(true);
+      checkAiServerHealth().then((h) => {
+        if (!cancelled) setServerHealth(h);
+      });
 
       // Transition off splash cleanly after short branded arrival
       setTimeout(() => {
@@ -386,7 +581,7 @@ export const LibraryProvider: React.FC<{ children: React.ReactNode }> = ({ child
         } else if (userSettings.hasCompletedOnboarding || allBooks.length > 0) {
           setNavHistory([{ screen: 'home' }]);
         } else {
-          setNavHistory([{ screen: 'permissions' }]);
+          setNavHistory([{ screen: 'onboarding' }]);
         }
       }, 650);
     }
@@ -1418,11 +1613,340 @@ export const LibraryProvider: React.FC<{ children: React.ReactNode }> = ({ child
   );
   const deleteNote = useCallback((id: string) => libraryDb.deleteNote(id), []);
 
+  const refreshOperationLogs = useCallback(async () => {
+    const logs = await libraryDb.getAllOperationLogs();
+    setOperationLogs(logs);
+  }, []);
+
+  const clearOperationLogs = useCallback(async () => {
+    await libraryDb.clearOperationLogs();
+    setOperationLogs([]);
+  }, []);
+
+  const refreshServerHealth = useCallback(async () => {
+    const health = await checkAiServerHealth();
+    setServerHealth(health);
+    return health;
+  }, []);
+
+  const dismissDownloadNotification = useCallback(() => {
+    setDownloadNotification(null);
+  }, []);
+
+  const startPdfDownload = useCallback(
+    async (
+      url: string,
+      title: string,
+      sourceName = 'الإنترنت'
+    ): Promise<DownloadItemRecord> => {
+      const id = `dl-${Date.now()}-${Math.random().toString(36).slice(2, 6)}`;
+      const now = Date.now();
+      const cleanTitle = title.trim() || 'كتاب إسلامي';
+      const initial: DownloadItemRecord = {
+        id,
+        title: cleanTitle,
+        url: url.trim(),
+        sourceName,
+        status: 'queued',
+        progressPercent: 0,
+        bytesDownloaded: 0,
+        totalBytes: 0,
+        createdAt: now,
+        updatedAt: now,
+      };
+      await libraryDb.saveDownload(initial);
+      setDownloads((prev) => [initial, ...prev]);
+
+      void requestNotificationPermissionIfNeeded();
+      setDownloadNotification({
+        id: `notif-${id}`,
+        downloadId: id,
+        title: cleanTitle,
+        status: 'queued',
+        progressPercent: 5,
+        message: 'جاري تجهيز الاتصال وبدء التنزيل...',
+        updatedAt: now,
+      });
+      void dispatchNotification('بدء تحميل الكتاب', `جاري تنزيل "${cleanTitle}" إلى مكتبتك.`);
+
+      const controller = new AbortController();
+      downloadControllersRef.current.set(id, controller);
+
+      const statusMessage = (item: DownloadItemRecord): string => {
+        if (item.status === 'queued') return 'في قائمة الانتظار...';
+        if (item.status === 'downloading') return `جاري التنزيل (${item.progressPercent}%)...`;
+        if (item.status === 'indexing') return 'جاري قراءة الكتاب وفهرسته في المكتبة...';
+        if (item.status === 'completed') return 'اكتمل التحميل والفهرسة وأُضيف الكتاب لمكتبتك.';
+        if (item.status === 'cancelled') return item.errorMessage || 'تم إلغاء التنزيل.';
+        return item.errorMessage || 'تعذر إتمام تنزيل الملف.';
+      };
+
+      const finalItem = await executePdfDownload(initial, {
+        onUpdate: (updated) => {
+          setDownloads((prev) => {
+            const exists = prev.some((d) => d.id === updated.id);
+            return exists
+              ? prev.map((d) => (d.id === updated.id ? updated : d))
+              : [updated, ...prev];
+          });
+          setDownloadNotification({
+            id: `notif-${updated.id}`,
+            downloadId: updated.id,
+            title: updated.title,
+            status: updated.status,
+            progressPercent: updated.progressPercent,
+            message: statusMessage(updated),
+            bookId: updated.bookId,
+            updatedAt: Date.now(),
+          });
+        },
+        onBookIndexed: async () => {
+          await refreshFromDb();
+        },
+        confidenceThreshold: settingsRef.current.customConfidenceThreshold,
+        policy: securityPolicyRef.current,
+        signal: controller.signal,
+      });
+
+      downloadControllersRef.current.delete(id);
+      if (finalItem.status === 'failed') {
+        void dispatchNotification(
+          'تعذر تحميل الكتاب',
+          `${cleanTitle}: ${finalItem.errorMessage || 'فشل التنزيل.'}`
+        );
+      }
+      await refreshOperationLogs();
+      return finalItem;
+    },
+    [refreshFromDb, refreshOperationLogs]
+  );
+
+  const cancelPdfDownload = useCallback(async (id: string) => {
+    const ctrl = downloadControllersRef.current.get(id);
+    if (ctrl) ctrl.abort();
+    const all = await libraryDb.getAllDownloads();
+    const target = all.find((d) => d.id === id);
+    if (target && (target.status === 'queued' || target.status === 'downloading')) {
+      const updated: DownloadItemRecord = {
+        ...target,
+        status: 'cancelled',
+        errorMessage: 'تم إلغاء التنزيل.',
+        updatedAt: Date.now(),
+      };
+      await libraryDb.saveDownload(updated);
+      setDownloads((prev) => prev.map((d) => (d.id === id ? updated : d)));
+    }
+  }, []);
+
+  const retryPdfDownload = useCallback(
+    async (id: string) => {
+      const all = await libraryDb.getAllDownloads();
+      const target = all.find((d) => d.id === id);
+      if (!target) return;
+      await libraryDb.deleteDownload(id);
+      setDownloads((prev) => prev.filter((d) => d.id !== id));
+      await startPdfDownload(target.url, target.title, target.sourceName);
+    },
+    [startPdfDownload]
+  );
+
+  const removePdfDownload = useCallback(async (id: string) => {
+    const ctrl = downloadControllersRef.current.get(id);
+    if (ctrl) ctrl.abort();
+    await libraryDb.deleteDownload(id);
+    setDownloads((prev) => prev.filter((d) => d.id !== id));
+  }, []);
+
+  const createScheduledTask = useCallback(
+    async (title: string, kind: ScheduledTaskKind, intervalHours: number) => {
+      const task = createScheduledTaskRecord(title, kind, intervalHours);
+      await libraryDb.saveScheduledTask(task);
+      await syncTaskWithNativeWorkManager(task);
+      setScheduledTasks((prev) => [...prev, task]);
+      await logOperation('TaskScheduler', 'info', `إضافة مهمة مجدولة: ${task.title}`);
+      await refreshOperationLogs();
+    },
+    [refreshOperationLogs]
+  );
+
+  const toggleScheduledTask = useCallback(
+    async (taskId: string) => {
+      const all = await libraryDb.getAllScheduledTasks();
+      const target = all.find((t) => t.id === taskId);
+      if (!target) return;
+      const updated: ScheduledTaskRecord = { ...target, enabled: !target.enabled };
+      await libraryDb.saveScheduledTask(updated);
+      await syncTaskWithNativeWorkManager(updated);
+      setScheduledTasks((prev) => prev.map((t) => (t.id === taskId ? updated : t)));
+      await logOperation(
+        'TaskScheduler',
+        'info',
+        `${updated.enabled ? 'تفعيل' : 'تعطيل'} المهمة: ${updated.title}`
+      );
+      await refreshOperationLogs();
+    },
+    [refreshOperationLogs]
+  );
+
+  const runScheduledTaskNow = useCallback(
+    async (taskId: string) => {
+      const all = await libraryDb.getAllScheduledTasks();
+      const target = all.find((t) => t.id === taskId);
+      if (!target) return;
+      setScheduledTasks((prev) =>
+        prev.map((t) => (t.id === taskId ? { ...t, lastStatus: 'running' } : t))
+      );
+      const { task, log } = await executeScheduledTaskNow(target, {
+        books: booksRef.current,
+        rescanAllSources,
+      });
+      setScheduledTasks((prev) => prev.map((t) => (t.id === taskId ? task : t)));
+      setTaskLogs((prev) => [log, ...prev]);
+      await refreshOperationLogs();
+    },
+    [refreshOperationLogs, rescanAllSources]
+  );
+
+  const deleteScheduledTask = useCallback(
+    async (taskId: string) => {
+      const all = await libraryDb.getAllScheduledTasks();
+      const target = all.find((t) => t.id === taskId);
+      if (target) {
+        await syncTaskWithNativeWorkManager({ ...target, enabled: false });
+      }
+      await libraryDb.deleteScheduledTask(taskId);
+      setScheduledTasks((prev) => prev.filter((t) => t.id !== taskId));
+    },
+    []
+  );
+
+  const clearTaskLogs = useCallback(async () => {
+    await libraryDb.clearTaskLogs();
+    setTaskLogs([]);
+  }, []);
+
+  const selectAiProvider = useCallback(
+    async (providerId: string) => {
+      const updated = await setActiveAiProvider(providerId);
+      setAiProviders(updated);
+      await refreshOperationLogs();
+    },
+    [refreshOperationLogs]
+  );
+
+  const toggleProviderOfflinePreference = useCallback(
+    async (providerId: string, preferOfflineFirst: boolean) => {
+      const updated = await updateProviderOfflinePref(providerId, preferOfflineFirst);
+      setAiProviders(updated);
+    },
+    []
+  );
+
+  const clearApiUsage = useCallback(async () => {
+    await libraryDb.clearApiUsage();
+    setApiUsage([]);
+  }, []);
+
+  const updateSecurityPolicy = useCallback(
+    async (partial: Partial<SecurityPolicyConfig>) => {
+      const next = await saveSecurityPolicy({ ...securityPolicyRef.current, ...partial });
+      setSecurityPolicy(next);
+      await refreshOperationLogs();
+    },
+    [refreshOperationLogs]
+  );
+
+  const activeAiProvider = useMemo(
+    () => aiProviders.find((p) => p.isActive) ?? aiProviders[0] ?? DEFAULT_AI_PROVIDERS[0],
+    [aiProviders]
+  );
+
+  const sendAiMessage = useCallback(
+    async (text: string) => {
+      const trimmed = text.trim();
+      if (!trimmed || isAiThinking) return;
+
+      const userMsg: AiChatMessage = {
+        id: `msg-u-${Date.now()}-${Math.random().toString(36).slice(2, 6)}`,
+        role: 'user',
+        text: trimmed,
+        createdAt: Date.now(),
+      };
+      await libraryDb.saveAiMessage(userMsg);
+      setAiMessages((prev) => [...prev, userMsg]);
+      setIsAiThinking(true);
+
+      try {
+        const activeModel =
+          aiProvidersRef.current.find((p) => p.isActive)?.modelId ?? 'gemini-4-hydrogen';
+        const replyMsg = await runAgentOrchestratorTurn(trimmed, {
+          books: booksRef.current,
+          pagesByBook: pagesRef.current,
+          modelId: activeModel,
+          history: [...aiMessagesRef.current, userMsg],
+          securityPolicy: securityPolicyRef.current,
+          onTriggerOnlineSearch: (q) => setPendingOnlineQuery(q),
+          onTriggerOpenBrowser: (url) => setPendingBrowserUrl(url),
+          onQueuePdfDownload: (url, title) => {
+            startPdfDownload(url, title, 'المساعد الذكي').catch(() => undefined);
+          },
+        });
+        await libraryDb.saveAiMessage(replyMsg);
+        setAiMessages((prev) => [...prev, replyMsg]);
+      } catch (err) {
+        const errMsg: AiChatMessage = {
+          id: `msg-e-${Date.now()}`,
+          role: 'model',
+          text:
+            err instanceof Error
+              ? err.message
+              : 'تعذر إتمام الطلب الآن. تأكد من تشغيل الخادم وتوفر الاتصال.',
+          createdAt: Date.now(),
+        };
+        await libraryDb.saveAiMessage(errMsg);
+        setAiMessages((prev) => [...prev, errMsg]);
+      } finally {
+        setIsAiThinking(false);
+        const [usageRows, opRows] = await Promise.all([
+          libraryDb.getAllApiUsage(),
+          libraryDb.getAllOperationLogs(),
+        ]);
+        setApiUsage(usageRows);
+        setOperationLogs(opRows);
+      }
+    },
+    [isAiThinking, startPdfDownload]
+  );
+
+  const clearAiChat = useCallback(async () => {
+    await libraryDb.clearAiMessages();
+    setAiMessages([]);
+  }, []);
+
+  const addBrowserBookmark = useCallback(
+    async (title: string, url: string, description: string) => {
+      const bm: BrowserBookmark = {
+        id: `bm-web-${Date.now()}-${Math.random().toString(36).slice(2, 6)}`,
+        title: title.trim() || url,
+        url: url.trim(),
+        description: description.trim(),
+      };
+      await libraryDb.saveBrowserBookmark(bm);
+      setBrowserBookmarks((prev) => [...prev, bm]);
+    },
+    []
+  );
+
+  const deleteBrowserBookmark = useCallback(async (id: string) => {
+    await libraryDb.deleteBrowserBookmark(id);
+    setBrowserBookmarks((prev) => prev.filter((b) => b.id !== id));
+  }, []);
+
   const resetLibrary = useCallback(async () => {
     await libraryDb.clearAllLibraryData();
     await libraryDb.saveSettings(DEFAULT_USER_SETTINGS);
     await refreshFromDb();
-    setNavHistory([{ screen: 'permissions' }]);
+    setNavHistory([{ screen: 'onboarding' }]);
   }, [refreshFromDb]);
 
   const value = useMemo<LibraryContextValue>(
@@ -1458,6 +1982,44 @@ export const LibraryProvider: React.FC<{ children: React.ReactNode }> = ({ child
       getNotes,
       addNote,
       deleteNote,
+      downloads,
+      downloadNotification,
+      dismissDownloadNotification,
+      startPdfDownload,
+      cancelPdfDownload,
+      retryPdfDownload,
+      removePdfDownload,
+      scheduledTasks,
+      taskLogs,
+      createScheduledTask,
+      toggleScheduledTask,
+      runScheduledTaskNow,
+      deleteScheduledTask,
+      clearTaskLogs,
+      aiProviders,
+      activeAiProvider,
+      selectAiProvider,
+      toggleProviderOfflinePreference,
+      serverHealth,
+      refreshServerHealth,
+      apiUsage,
+      clearApiUsage,
+      operationLogs,
+      refreshOperationLogs,
+      clearOperationLogs,
+      securityPolicy,
+      updateSecurityPolicy,
+      aiMessages,
+      isAiThinking,
+      sendAiMessage,
+      clearAiChat,
+      browserBookmarks,
+      addBrowserBookmark,
+      deleteBrowserBookmark,
+      pendingBrowserUrl,
+      setPendingBrowserUrl,
+      pendingOnlineQuery,
+      setPendingOnlineQuery,
       resetLibrary,
     }),
     [
@@ -1492,6 +2054,42 @@ export const LibraryProvider: React.FC<{ children: React.ReactNode }> = ({ child
       getNotes,
       addNote,
       deleteNote,
+      downloads,
+      downloadNotification,
+      dismissDownloadNotification,
+      startPdfDownload,
+      cancelPdfDownload,
+      retryPdfDownload,
+      removePdfDownload,
+      scheduledTasks,
+      taskLogs,
+      createScheduledTask,
+      toggleScheduledTask,
+      runScheduledTaskNow,
+      deleteScheduledTask,
+      clearTaskLogs,
+      aiProviders,
+      activeAiProvider,
+      selectAiProvider,
+      toggleProviderOfflinePreference,
+      serverHealth,
+      refreshServerHealth,
+      apiUsage,
+      clearApiUsage,
+      operationLogs,
+      refreshOperationLogs,
+      clearOperationLogs,
+      securityPolicy,
+      updateSecurityPolicy,
+      aiMessages,
+      isAiThinking,
+      sendAiMessage,
+      clearAiChat,
+      browserBookmarks,
+      addBrowserBookmark,
+      deleteBrowserBookmark,
+      pendingBrowserUrl,
+      pendingOnlineQuery,
       resetLibrary,
     ]
   );
