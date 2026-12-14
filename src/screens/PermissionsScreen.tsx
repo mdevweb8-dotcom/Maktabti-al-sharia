@@ -15,6 +15,7 @@ import { detectEnvironmentCapabilities } from '../native/androidBridge';
 
 export const PermissionsScreen: React.FC = () => {
   const {
+    scanFullDeviceStorage,
     addFolderWithPicker,
     importFileList,
     installSampleArabicLibrary,
@@ -30,6 +31,20 @@ export const PermissionsScreen: React.FC = () => {
 
   const env = detectEnvironmentCapabilities();
   const hasSAF = env.isNativeAndroid || supportsFileSystemAccess();
+
+  const handleFullStorageAccess = async () => {
+    setBusy(true);
+    setStatusMessage(null);
+    const res = await scanFullDeviceStorage();
+    setBusy(false);
+    if (res.needsFallbackInput) {
+      folderInputRef.current?.click();
+      return;
+    }
+    if (res.error) {
+      setStatusMessage(res.error);
+    }
+  };
 
   const handlePickSafFolder = async () => {
     setBusy(true);
@@ -146,21 +161,40 @@ export const PermissionsScreen: React.FC = () => {
               )}
 
               <div className="mt-5 space-y-3">
+                <button
+                  type="button"
+                  disabled={busy}
+                  onClick={handleFullStorageAccess}
+                  className="flex min-h-[58px] w-full items-center justify-between gap-4 rounded-2xl bg-[#0E4D3A] px-5 py-4 text-right text-white transition-colors hover:bg-[#135D47] disabled:opacity-60 dark:bg-[#247D5E] dark:hover:bg-[#2FA37C]"
+                >
+                  <div className="flex items-center gap-3.5">
+                    <HardDrive className="h-6 w-6 shrink-0 text-[#F5E8C0]" />
+                    <div>
+                      <div className="text-sm font-bold">
+                        منح إذن الوصول الكامل لذاكرة التخزين والفحص التلقائي
+                      </div>
+                      <div className="mt-0.5 text-xs text-white/85">
+                        فحص جميع مجلدات الجهاز وملفات الكتب المشتركة وسحب كل ملفات PDF تلقائياً
+                      </div>
+                    </div>
+                  </div>
+                </button>
+
                 {hasSAF && (
                   <button
                     type="button"
                     disabled={busy}
                     onClick={handlePickSafFolder}
-                    className="flex min-h-[56px] w-full items-center justify-between gap-4 rounded-2xl bg-[#0E4D3A] px-5 py-4 text-right text-white transition-colors hover:bg-[#135D47] disabled:opacity-60 dark:bg-[#247D5E] dark:hover:bg-[#2FA37C]"
+                    className="flex min-h-[54px] w-full items-center justify-between gap-4 rounded-2xl border border-[#0E4D3A]/18 bg-[#FBF9F4] px-5 py-3.5 text-right transition-colors hover:border-[#0E4D3A]/40 hover:bg-[#F3EFE6] dark:border-[#D8B25C]/20 dark:bg-[#15251F] dark:hover:border-[#D8B25C]/45"
                   >
                     <div className="flex items-center gap-3.5">
-                      <FolderPlus className="h-6 w-6 shrink-0 text-[#F5E8C0]" />
+                      <FolderPlus className="h-5 w-5 shrink-0 text-[#0E4D3A] dark:text-[#D8B25C]" />
                       <div>
-                        <div className="text-sm font-bold">
-                          منح صلاحية الوصول لمجلد الكتب (SAF)
+                        <div className="text-sm font-semibold text-[#15221D] dark:text-[#F1F5F3]">
+                          اختيار مجلد محدد (SAF)
                         </div>
-                        <div className="mt-0.5 text-xs text-white/80">
-                          فحص المجلد والمجلدات الفرعية تلقائياً مع حفظ الإذن
+                        <div className="mt-0.5 text-xs text-[#5C6E67] dark:text-[#8EA199]">
+                          فحص مجلد معين ومجلداته الفرعية مع حفظ الإذن
                         </div>
                       </div>
                     </div>

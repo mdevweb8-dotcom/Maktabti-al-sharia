@@ -6,6 +6,20 @@ export interface NativeEnvironmentCapabilities {
 }
 
 export interface IslamicLibraryNativePlugin {
+  hasAllFilesPermission: () => Promise<{ granted: boolean; sdkInt: number }>;
+  requestAllFilesPermission: () => Promise<{ granted: boolean }>;
+  scanFullExternalStorage: () => Promise<{
+    files: Array<{
+      path: string;
+      uri: string;
+      name: string;
+      relativePath: string;
+      size: number;
+      lastModified: number;
+    }>;
+    maktabFolderDetected: boolean;
+    maktabPdfCount: number;
+  }>;
   pickBooksFolder: () => Promise<{ uri: string; name: string }>;
   pickSinglePdf: () => Promise<{ items: Array<{ uri: string; name: string; size: number }> }>;
   scanPersistedFolder: (opts: { uri: string }) => Promise<{
@@ -31,6 +45,10 @@ export interface IslamicLibraryNativePlugin {
   getPendingSharedPdfs: () => Promise<{
     items: Array<{ uri: string; name: string; size: number }>;
   }>;
+  addListener?: (
+    eventName: 'sharedPdfsReceived',
+    listenerFunc: (data: { items: Array<{ uri: string; name: string; size: number }> }) => void
+  ) => Promise<{ remove: () => Promise<void> }>;
 }
 
 interface CapacitorGlobal {
@@ -74,7 +92,7 @@ export function detectEnvironmentCapabilities(): NativeEnvironmentCapabilities {
     supportsDirectorySAF: isNativeAndroid,
     isNativeAndroid,
     maktabDiagnosticSummary: isNativeAndroid
-      ? 'جسر Android الأصلي نشط: يدعم استقبال ACTION_SEND وACTION_SEND_MULTIPLE وACTION_OPEN_DOCUMENT وفحص مزودي الوثائق الرسميين.'
-      : 'وضع الويب المحلي نشط: يدعم اختيار المجلدات والملفات محلياً دون رفع أي بيانات، بينما تتطلب صلاحيات Android الأصلية (ACTION_SEND / SAF Tree / DocumentProvider) تثبيت نسخة APK المبنية عبر Capacitor.',
+      ? 'جسر Android الأصلي نشط: عند منح إذن الوصول الكامل لذاكرة التخزين (MANAGE_EXTERNAL_STORAGE) يتم فحص جميع المجلدات المشتركة بما فيها مجلدات تطبيق مكتب إن وُجدت في التخزين المشترك، مع دعم ACTION_SEND ومزودي الوثائق.'
+      : 'وضع الويب المحلي نشط: المتصفح لا يمنح صلاحية الوصول الكامل للذاكرة الداخلية لأسباب أمنية، بينما في نسخة Android APK يطلب التطبيق إذن الوصول الكامل لذاكرة التخزين ويفحص جميع ملفات PDF تلقائياً.',
   };
 }

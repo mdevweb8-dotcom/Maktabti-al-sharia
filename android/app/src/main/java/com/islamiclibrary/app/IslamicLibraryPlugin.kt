@@ -1,5 +1,6 @@
 package com.islamiclibrary.app
 
+import android.Manifest
 import android.app.Activity
 import android.content.Intent
 import android.content.pm.PackageManager
@@ -11,21 +12,35 @@ import android.provider.OpenableColumns
 import android.provider.Settings
 import android.util.Base64
 import androidx.activity.result.ActivityResult
+import androidx.core.content.ContextCompat
 import androidx.documentfile.provider.DocumentFile
 import com.getcapacitor.JSArray
 import com.getcapacitor.JSObject
+import com.getcapacitor.PermissionState
 import com.getcapacitor.Plugin
 import com.getcapacitor.PluginCall
 import com.getcapacitor.PluginMethod
 import com.getcapacitor.annotation.ActivityCallback
 import com.getcapacitor.annotation.CapacitorPlugin
+import com.getcapacitor.annotation.Permission
+import com.getcapacitor.annotation.PermissionCallback
 import kotlinx.coroutines.CoroutineScope
 import kotlinx.coroutines.Dispatchers
 import kotlinx.coroutines.launch
 import java.io.ByteArrayOutputStream
+import java.io.File
+import java.io.FileInputStream
 import java.security.MessageDigest
 
-@CapacitorPlugin(name = "IslamicLibraryNative")
+@CapacitorPlugin(
+    name = "IslamicLibraryNative",
+    permissions = [
+        Permission(
+            alias = "storage",
+            strings = [Manifest.permission.READ_EXTERNAL_STORAGE]
+        )
+    ]
+)
 class IslamicLibraryPlugin : Plugin() {
 
     private val ioScope = CoroutineScope(Dispatchers.IO)
@@ -35,13 +50,193 @@ class IslamicLibraryPlugin : Plugin() {
         extractSharedPdfUris(intent)
     }
 
+    private fun isAllFilesAccessGranted(): Boolean {
+        return if (Build.VERSION.SDK_INT >= Build.VERSION_CODES.R) {
+            Environment.isExternalStorageManager()
+        } else {
+            ContextCompat.checkSelfPermission(
+                context,
+                Manifest.permission.READ_EXTERNAL_STORAGE
+            ) == PackageManager.PERMISSION_GRANTED
+        }
+    }
+
+    @PluginMethod
+    fun hasAllFilesPermission(call: PluginCall) {
+        val res = JSObject()
+        res.put("granted", isAllFilesAccessGranted())
+        res.put("sdkInt", Build.VERSION.SDK_INT)
+        call.resolve(res)
+    }
+
+    @PluginMethod
+    fun requestAllFilesPermission(call: PluginCall) {
+        if (isAllFilesAccessGranted()) {
+            val res = JSObject()
+            res.put("granted", true)
+            call.resolve(res)
+            return
+        }
+
+        if (Build.VERSION.SDK_INT >= Build.VERSION_CODES.R) {
+            try {
+                val intent = Intent(Settings.ACTION_MANAGE_APP_ALL_FILES_ACCESS_PERMISSION).apply {
+                    data = Uri.parse("package:${context.packageName}")
+                }
+                startActivityForResult(call, intent, "handleAllFilesSettingsReturn")
+            } catch (_: Exception) {
+                val fallback = Intent(Settings.ACTION_MANAGE_ALL_FILES_ACCESS_PERMISSION)
+                startActivityForResult(call, fallback, "handleAllFilesSettingsReturn")
+            }
+        } else {
+            requestPermissionForAlias("storage", call, "handleLegacyStoragePermission")
+        }
+    }
+
+    @ActivityCallback
+    private fun handleAllFilesSettingsReturn(call: PluginCall?, _result: ActivityResult) {
+        if (call == null) return
+        val res = JSObject()
+        res.put("granted", isAllFilesAccessGranted())
+        call.resolve(res)
+    }
+
+    @PermissionCallback
+    private fun handleLegacyStoragePermission(call: PluginCall) {
+        val granted = getPermissionState("storage") == PermissionState.GRANTED || isAllFilesAccessGranted()
+        val res = JSObject()
+        res.put("granted", granted)
+        call.resolve(res)
+    }
+
+    /**
+     * Scans all readable shared external storage recursively (including Download, Documents, Books,
+     * and any shared Maktab folder) when full storage permission is granted.
+     * Note: Android OS enforces strict Scoped Storage isolation on Android/data/<other_app> even
+     * with MANAGE_EXTERNAL_STORAGE; those paths are safely skipped without crashing.
+     */
+    @PluginMethod
+    fun scanFullExternalStorage(call: PluginCall) {
+        if (!isAllFilesAccessGranted()) {
+            call.reject("لم يتم منح إذن الوصول الكامل لذاكرة التخزين بعد")
+            return
+        }
+
+        ioScope.launch {
+            try {
+                val filesArray = JSArray()
+                val seenCanonicalPaths = HashSet<String>()
+                var maktabFolderDetected = false
+                var maktabPdfCount = 0
+
+                val rootDir = Environment.getExternalStorageDirectory()
+                if (rootDir != null && rootDir.exists() && rootDir.canRead()) {
+                    val stack = ArrayDeque<File>()
+                    stack.add(rootDir)
+
+                    while (stack.isNotEmpty()) {
+                        val current = stack.removeFirst()
+                        val name = current.name
+                        // Skip hidden caches and OS-restricted Android/data & Android/obb sandboxes
+                        if (name.startsWith(".") && current != rootDir) continue
+                        val abs = current.absolutePath
+                        if (abs.endsWith("/Android/obb", ignoreCase = true) ||
+                            abs.contains("/Android/obb/", ignoreCase = true)
+                        ) {
+                            continue
+                        }
+                        // Avoid scanning unrelated third-party caches under Android/data,
+                        // while still inspecting Maktab's folder if the OS version allows reading it.
+                        if (abs.equals("${rootDir.absolutePath}/Android/data", ignoreCase = true)) {
+                            val dataChildren = try {
+                                current.listFiles()
+                            } catch (_: SecurityException) {
+                                null
+                            }
+                            if (dataChildren != null) {
+                                for (dataChild in dataChildren) {
+                                    if (dataChild.isDirectory &&
+                                        dataChild.canRead() &&
+                                        (dataChild.name.contains("maktab", ignoreCase = true) ||
+                                            dataChild.name.contains("مكتب"))
+                                    ) {
+                                        maktabFolderDetected = true
+                                        stack.add(dataChild)
+                                    }
+                                }
+                            }
+                            continue
+                        }
+
+                        if (abs.contains("maktab", ignoreCase = true) || abs.contains("مكتب")) {
+                            maktabFolderDetected = true
+                        }
+
+                        val children = try {
+                            current.listFiles()
+                        } catch (_: SecurityException) {
+                            null
+                        } ?: continue
+                        for (child in children) {
+                            if (child.isDirectory) {
+                                if (child.canRead()) {
+                                    stack.add(child)
+                                }
+                            } else if (child.isFile && child.name.endsWith(".pdf", ignoreCase = true)) {
+                                val canonical = try {
+                                    child.canonicalPath
+                                } catch (_: Exception) {
+                                    child.absolutePath
+                                }
+                                if (!seenCanonicalPaths.add(canonical)) continue
+
+                                val relPath = child.absolutePath.removePrefix(rootDir.absolutePath).trimStart('/')
+                                if (relPath.contains("maktab", ignoreCase = true) || relPath.contains("مكتب")) {
+                                    maktabFolderDetected = true
+                                    maktabPdfCount++
+                                }
+
+                                val obj = JSObject()
+                                obj.put("path", child.absolutePath)
+                                obj.put("uri", Uri.fromFile(child).toString())
+                                obj.put("name", child.name)
+                                obj.put("relativePath", relPath)
+                                obj.put("size", child.length())
+                                obj.put("lastModified", child.lastModified())
+                                filesArray.put(obj)
+                            }
+                        }
+                    }
+                }
+
+                val res = JSObject()
+                res.put("files", filesArray)
+                res.put("maktabFolderDetected", maktabFolderDetected)
+                res.put("maktabPdfCount", maktabPdfCount)
+                call.resolve(res)
+            } catch (e: Exception) {
+                call.reject("فشل فحص ذاكرة التخزين: ${e.localizedMessage}")
+            }
+        }
+    }
+
     @PluginMethod
     fun getPendingSharedPdfs(call: PluginCall) {
         val intent = activity?.intent
-        val uris = if (intent != null) collectIntentUris(intent) else emptyList()
+        val action = intent?.action
+        val isShareOrView = action == Intent.ACTION_SEND ||
+            action == Intent.ACTION_SEND_MULTIPLE ||
+            action == Intent.ACTION_VIEW
+        val uris = if (intent != null && isShareOrView) collectIntentUris(intent) else emptyList()
         val array = JSArray()
         uris.forEach { uri ->
             array.put(queryUriMetadata(uri))
+        }
+        if (intent != null && isShareOrView) {
+            intent.action = Intent.ACTION_MAIN
+            intent.data = null
+            intent.clipData = null
+            intent.removeExtra(Intent.EXTRA_STREAM)
         }
         val res = JSObject()
         res.put("items", array)
@@ -145,21 +340,29 @@ class IslamicLibraryPlugin : Plugin() {
     fun readPdfBase64(call: PluginCall) {
         val uriString = call.getString("uri")
         if (uriString.isNullOrBlank()) {
-            call.reject("URI مطلوب")
+            call.reject("URI أو المسار مطلوب")
             return
         }
         ioScope.launch {
             try {
-                val uri = Uri.parse(uriString)
-                val bytes = context.contentResolver.openInputStream(uri)?.use { input ->
-                    val out = ByteArrayOutputStream()
-                    val buf = ByteArray(16384)
-                    var read: Int
-                    while (input.read(buf).also { read = it } != -1) {
-                        out.write(buf, 0, read)
+                val bytes = if (uriString.startsWith("/")) {
+                    FileInputStream(File(uriString)).use { it.readBytes() }
+                } else {
+                    val uri = Uri.parse(uriString)
+                    if (uri.scheme == "file" && uri.path != null) {
+                        FileInputStream(File(uri.path!!)).use { it.readBytes() }
+                    } else {
+                        context.contentResolver.openInputStream(uri)?.use { input ->
+                            val out = ByteArrayOutputStream()
+                            val buf = ByteArray(16384)
+                            var read: Int
+                            while (input.read(buf).also { read = it } != -1) {
+                                out.write(buf, 0, read)
+                            }
+                            out.toByteArray()
+                        } ?: throw IllegalStateException("تعذر فتح مجرى القراءة")
                     }
-                    out.toByteArray()
-                } ?: throw IllegalStateException("تعذر فتح مجرى القراءة")
+                }
 
                 val sha256 = MessageDigest.getInstance("SHA-256")
                     .digest(bytes)
@@ -201,29 +404,12 @@ class IslamicLibraryPlugin : Plugin() {
             }
         }
 
-        val hasAllFilesAccess = if (Build.VERSION.SDK_INT >= Build.VERSION_CODES.R) {
-            Environment.isExternalStorageManager()
-        } else {
-            true
-        }
-
         val res = JSObject()
         res.put("sdkInt", Build.VERSION.SDK_INT)
-        res.put("hasManageExternalStorage", hasAllFilesAccess)
+        res.put("hasManageExternalStorage", isAllFilesAccessGranted())
         res.put("maktabDocumentProviderFound", maktabProviderFound)
         res.put("documentProviders", providerList)
         call.resolve(res)
-    }
-
-    @PluginMethod
-    fun openManageAllFilesSettings(call: PluginCall) {
-        if (Build.VERSION.SDK_INT >= Build.VERSION_CODES.R) {
-            val intent = Intent(Settings.ACTION_MANAGE_APP_ALL_FILES_ACCESS_PERMISSION).apply {
-                data = Uri.parse("package:${context.packageName}")
-            }
-            activity?.startActivity(intent)
-        }
-        call.resolve()
     }
 
     private fun traverseDocumentTree(dir: DocumentFile, prefix: String, out: JSArray) {

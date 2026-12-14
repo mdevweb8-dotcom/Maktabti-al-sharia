@@ -56,6 +56,14 @@ interface LibraryContextValue {
   updateSettings: (partial: Partial<UserSettings>) => Promise<void>;
 
   // Sources & Importing
+  scanFullDeviceStorage: (options?: { navigateOnStart?: boolean }) => Promise<{
+    added: number;
+    needsFallbackInput?: boolean;
+    maktabFolderDetected?: boolean;
+    maktabPdfCount?: number;
+    report?: ScanDiffReport;
+    error?: string;
+  }>;
   addFolderWithPicker: () => Promise<{ added: number; needsFallbackInput?: boolean; error?: string }>;
   importFileList: (files: FileList | File[], sourceName?: string) => Promise<{ added: number }>;
   rescanAllSources: () => Promise<ScanDiffReport>;
@@ -230,9 +238,82 @@ export const LibraryProvider: React.FC<{ children: React.ReactNode }> = ({ child
     return added;
   }, [refreshFromDb]);
 
-  // Initial startup load + Web File Handling + Share Target check
+  const importNativeSharedItems = useCallback(
+    async (items: Array<{ uri: string; name: string; size: number }>) => {
+      const nativePlugin = getNativeLibraryPlugin();
+      if (!nativePlugin || items.length === 0) return 0;
+
+      const shareSourceId = 'source-share-target';
+      const existingSources = await libraryDb.getAllFolderSources();
+      if (!existingSources.some((s) => s.id === shareSourceId)) {
+        await libraryDb.saveFolderSource({
+          id: shareSourceId,
+          name: 'ملفات مستلمة عبر المشاركة',
+          kind: 'share-target',
+          addedAt: Date.now(),
+          lastScannedAt: Date.now(),
+          fileCount: 0,
+          status: 'active',
+        });
+      }
+
+      const knownSha = new Map<string, string>();
+      for (const b of booksRef.current) {
+        if (b.sha256) knownSha.set(b.sha256, b.id);
+      }
+
+      let added = 0;
+      for (let i = 0; i < items.length; i++) {
+        const item = items[i];
+        try {
+          const data = await nativePlugin.readPdfBase64({ uri: item.uri });
+          const buffer = base64ToArrayBuffer(data.base64);
+          const bookId = `book-shared-${Date.now()}-${i}-${Math.random().toString(36).slice(2, 6)}`;
+          const fileName = item.name?.toLowerCase().endsWith('.pdf')
+            ? item.name
+            : `${item.name || 'shared_book'}.pdf`;
+
+          const { book, pages } = await extractAndIndexPdf({
+            id: bookId,
+            buffer,
+            fileName,
+            relativePath: `shared/${fileName}`,
+            fileSize: item.size || data.size || buffer.byteLength,
+            lastModified: Date.now(),
+            sourceId: shareSourceId,
+            sourceType: 'shared-inbox',
+            confidenceThreshold: settingsRef.current.customConfidenceThreshold,
+          });
+
+          const dupId = knownSha.get(book.sha256);
+          if (dupId) {
+            book.duplicateOfId = dupId;
+          } else {
+            knownSha.set(book.sha256, book.id);
+          }
+
+          await libraryDb.saveBook(book);
+          await libraryDb.saveBookPages({ bookId: book.id, pages });
+          await libraryDb.savePdfBlob(book.id, buffer);
+          added++;
+        } catch {
+          // Ignore unreadable shared URI
+        }
+      }
+
+      if (added > 0) {
+        await libraryDb.saveSettings({ ...settingsRef.current, hasCompletedOnboarding: true });
+        await refreshFromDb();
+      }
+      return added;
+    },
+    [refreshFromDb]
+  );
+
+  // Initial startup load + Web File Handling + Share Target + Android Shared Intents check
   useEffect(() => {
     let cancelled = false;
+    let removeShareListener: (() => Promise<void>) | undefined;
 
     async function init() {
       // Register offline Service Worker
@@ -246,6 +327,24 @@ export const LibraryProvider: React.FC<{ children: React.ReactNode }> = ({ child
       if (cancelled) return;
 
       await processSharedInbox(allBooks);
+
+      const nativePlugin = getNativeLibraryPlugin();
+      if (nativePlugin) {
+        try {
+          const pendingNative = await nativePlugin.getPendingSharedPdfs();
+          if (pendingNative.items?.length) {
+            await importNativeSharedItems(pendingNative.items);
+          }
+          const handle = await nativePlugin.addListener?.('sharedPdfsReceived', async (evt) => {
+            if (evt.items?.length) {
+              await importNativeSharedItems(evt.items);
+            }
+          });
+          removeShareListener = handle?.remove;
+        } catch {
+          // Non-fatal
+        }
+      }
 
       // Handle PWA File Handling API (opening .pdf directly with app)
       const launchQueue = (window as unknown as {
@@ -295,6 +394,7 @@ export const LibraryProvider: React.FC<{ children: React.ReactNode }> = ({ child
     init();
     return () => {
       cancelled = true;
+      removeShareListener?.().catch(() => undefined);
     };
     // eslint-disable-next-line react-hooks/exhaustive-deps
   }, []);
@@ -740,6 +840,197 @@ export const LibraryProvider: React.FC<{ children: React.ReactNode }> = ({ child
     }
   }, [refreshFromDb, scanDirectorySource]);
 
+  const scanFullDeviceStorage = useCallback(
+    async (options?: { navigateOnStart?: boolean }): Promise<{
+      added: number;
+      needsFallbackInput?: boolean;
+      maktabFolderDetected?: boolean;
+      maktabPdfCount?: number;
+      report?: ScanDiffReport;
+      error?: string;
+    }> => {
+      const navigateOnStart = options?.navigateOnStart ?? true;
+      const nativePlugin = getNativeLibraryPlugin();
+      if (!nativePlugin) {
+        // Browser environment cannot access OS root storage directly; use folder selector fallback
+        return { added: 0, needsFallbackInput: true };
+      }
+
+      try {
+        const permCheck = await nativePlugin.hasAllFilesPermission();
+        let granted = permCheck.granted;
+        if (!granted) {
+          const req = await nativePlugin.requestAllFilesPermission();
+          granted = req.granted;
+        }
+
+        if (!granted) {
+          return {
+            added: 0,
+            error:
+              'لم يتم تفعيل إذن الوصول الكامل لجميع الملفات. يرجى تفعيله من إعدادات النظام ليتمكن التطبيق من فحص جميع كتب PDF على الجهاز.',
+          };
+        }
+
+        const sourceId = 'source-android-full-storage';
+        const source: FolderSource = {
+          id: sourceId,
+          name: 'ذاكرة التخزين الكاملة للجهاز',
+          kind: 'directory-handle',
+          addedAt: Date.now(),
+          lastScannedAt: Date.now(),
+          fileCount: 0,
+          status: 'active',
+        };
+        await libraryDb.saveFolderSource(source);
+        await libraryDb.saveSettings({ ...settingsRef.current, hasCompletedOnboarding: true });
+
+        if (navigateOnStart) {
+          setNavHistory((prev) => [...prev, { screen: 'indexing' }]);
+        }
+        const scanned = await nativePlugin.scanFullExternalStorage();
+        const files = scanned.files || [];
+
+        const existingForSource = booksRef.current.filter((b) => b.sourceId === sourceId);
+        const existingByPath = new Map(existingForSource.map((b) => [b.relativePath, b]));
+        const seenPaths = new Set<string>();
+        const knownSha = new Map<string, string>();
+        for (const b of booksRef.current) {
+          if (b.sha256) knownSha.set(b.sha256, b.id);
+        }
+
+        setIndexing((prev) => ({
+          ...prev,
+          isRunning: true,
+          totalDiscovered: files.length,
+          analyzedCount: 0,
+          remainingCount: files.length,
+          currentFileName: files[0]?.name ?? '',
+          startedAt: Date.now(),
+        }));
+
+        let added = 0;
+        let unchangedSkipped = 0;
+        let updatedFiles = 0;
+        let duplicates = 0;
+        let failed = 0;
+        let needsReview = 0;
+
+        for (let i = 0; i < files.length; i++) {
+          const item = files[i];
+          const storagePath = item.path || item.uri;
+          seenPaths.add(storagePath);
+
+          setIndexing((prev) => ({
+            ...prev,
+            analyzedCount: i,
+            remainingCount: files.length - i,
+            currentFileName: item.name,
+          }));
+
+          const existing = existingByPath.get(storagePath);
+          if (
+            existing &&
+            existing.lastModified === item.lastModified &&
+            existing.fileSize === item.size &&
+            existing.indexingStatus !== 'pending'
+          ) {
+            unchangedSkipped++;
+            continue;
+          }
+
+          try {
+            const data = await nativePlugin.readPdfBase64({ uri: storagePath });
+            const buffer = base64ToArrayBuffer(data.base64);
+            const bookId = existing?.id ?? `book-fs-${Date.now()}-${i}`;
+            const { book, pages } = await extractAndIndexPdf({
+              id: bookId,
+              buffer,
+              fileName: item.name,
+              relativePath: storagePath,
+              fileSize: item.size || buffer.byteLength,
+              lastModified: item.lastModified || Date.now(),
+              sourceId,
+              sourceType: 'fs-handle',
+              existingBook: existing,
+              confidenceThreshold: settingsRef.current.customConfidenceThreshold,
+            });
+
+            const dupId = knownSha.get(book.sha256);
+            if (dupId && dupId !== book.id) {
+              book.duplicateOfId = dupId;
+              duplicates++;
+            } else {
+              knownSha.set(book.sha256, book.id);
+            }
+            if (book.indexingStatus === 'corrupted') failed++;
+            if (book.indexingStatus === 'needs-review' || book.indexingStatus === 'ocr-needed') {
+              needsReview++;
+            }
+
+            await libraryDb.saveBook(book);
+            await libraryDb.saveBookPages({ bookId: book.id, pages });
+            if (existing) updatedFiles++;
+            else added++;
+          } catch {
+            failed++;
+          }
+        }
+
+        let missingFiles = 0;
+        for (const oldBook of existingForSource) {
+          if (!seenPaths.has(oldBook.relativePath)) {
+            await libraryDb.deleteBook(oldBook.id);
+            missingFiles++;
+          }
+        }
+
+        await libraryDb.saveFolderSource({
+          ...source,
+          fileCount: files.length,
+          lastScannedAt: Date.now(),
+        });
+
+        const report: ScanDiffReport = {
+          timestamp: Date.now(),
+          discoveredTotal: files.length,
+          newlyAdded: added,
+          unchangedSkipped,
+          updatedFiles,
+          missingFiles,
+          duplicatesDetected: duplicates,
+          failedOrCorrupted: failed,
+          needsReviewCount: needsReview,
+        };
+        await libraryDb.saveLastScanReport(report);
+        await refreshFromDb();
+        setIndexing({
+          isRunning: false,
+          totalDiscovered: files.length,
+          analyzedCount: files.length,
+          remainingCount: 0,
+          currentFileName: '',
+          startedAt: 0,
+          lastReport: report,
+        });
+
+        return {
+          added,
+          maktabFolderDetected: scanned.maktabFolderDetected,
+          maktabPdfCount: scanned.maktabPdfCount,
+          report,
+        };
+      } catch (err) {
+        setIndexing((prev) => ({ ...prev, isRunning: false }));
+        return {
+          added: 0,
+          error: err instanceof Error ? err.message : 'تعذر فحص ذاكرة التخزين الكاملة.',
+        };
+      }
+    },
+    [refreshFromDb]
+  );
+
   const rescanAllSources = useCallback(async (): Promise<ScanDiffReport> => {
     const allSources = await libraryDb.getAllFolderSources();
     const aggregate: ScanDiffReport = {
@@ -753,6 +1044,24 @@ export const LibraryProvider: React.FC<{ children: React.ReactNode }> = ({ child
       failedOrCorrupted: 0,
       needsReviewCount: 0,
     };
+
+    const nativePlugin = getNativeLibraryPlugin();
+    if (nativePlugin) {
+      const perm = await nativePlugin.hasAllFilesPermission();
+      if (perm.granted) {
+        const res = await scanFullDeviceStorage({ navigateOnStart: false });
+        if (res.report) {
+          aggregate.discoveredTotal += res.report.discoveredTotal;
+          aggregate.newlyAdded += res.report.newlyAdded;
+          aggregate.unchangedSkipped += res.report.unchangedSkipped;
+          aggregate.updatedFiles += res.report.updatedFiles;
+          aggregate.missingFiles += res.report.missingFiles;
+          aggregate.duplicatesDetected += res.report.duplicatesDetected;
+          aggregate.failedOrCorrupted += res.report.failedOrCorrupted;
+          aggregate.needsReviewCount += res.report.needsReviewCount;
+        }
+      }
+    }
 
     for (const src of allSources) {
       if (src.kind === 'directory-handle' && src.handle) {
@@ -777,7 +1086,7 @@ export const LibraryProvider: React.FC<{ children: React.ReactNode }> = ({ child
     await refreshFromDb();
     setIndexing((prev) => ({ ...prev, isRunning: false, lastReport: aggregate }));
     return aggregate;
-  }, [processSharedInbox, refreshFromDb, scanDirectorySource]);
+  }, [processSharedInbox, refreshFromDb, scanDirectorySource, scanFullDeviceStorage]);
 
   const removeSource = useCallback(
     async (sourceId: string) => {
@@ -945,7 +1254,13 @@ export const LibraryProvider: React.FC<{ children: React.ReactNode }> = ({ child
   const getBookPdfBuffer = useCallback(async (bookId: string): Promise<ArrayBuffer | null> => {
     const book = booksRef.current.find((b) => b.id === bookId);
     const nativePlugin = getNativeLibraryPlugin();
-    if (nativePlugin && book?.relativePath?.startsWith('content://')) {
+    if (
+      nativePlugin &&
+      book?.relativePath &&
+      (book.relativePath.startsWith('content://') ||
+        book.relativePath.startsWith('file://') ||
+        book.relativePath.startsWith('/'))
+    ) {
       try {
         const res = await nativePlugin.readPdfBase64({ uri: book.relativePath });
         return base64ToArrayBuffer(res.base64);
@@ -1124,6 +1439,7 @@ export const LibraryProvider: React.FC<{ children: React.ReactNode }> = ({ child
       indexing,
       setTheme,
       updateSettings,
+      scanFullDeviceStorage,
       addFolderWithPicker,
       importFileList: importFileListInternal,
       rescanAllSources,
@@ -1157,6 +1473,7 @@ export const LibraryProvider: React.FC<{ children: React.ReactNode }> = ({ child
       indexing,
       setTheme,
       updateSettings,
+      scanFullDeviceStorage,
       addFolderWithPicker,
       importFileListInternal,
       rescanAllSources,

@@ -17,6 +17,7 @@ export const SourcesScreen: React.FC = () => {
   const {
     sources,
     indexing,
+    scanFullDeviceStorage,
     addFolderWithPicker,
     importFileList,
     rescanAllSources,
@@ -33,6 +34,23 @@ export const SourcesScreen: React.FC = () => {
   const folderInputRef = useRef<HTMLInputElement>(null);
   const env = detectEnvironmentCapabilities();
   const hasSAF = env.isNativeAndroid || supportsFileSystemAccess();
+
+  const handleFullStorageScan = async () => {
+    setMessage(null);
+    const res = await scanFullDeviceStorage({ navigateOnStart: false });
+    if (res.needsFallbackInput) {
+      folderInputRef.current?.click();
+      return;
+    }
+    if (res.error) {
+      setMessage(res.error);
+    } else {
+      const maktabInfo = res.maktabFolderDetected
+        ? ` (تم العثور على مجلد تطبيق مكتب وسحب ${res.maktabPdfCount ?? 0} كتاب PDF منه)`
+        : ' (ملاحظة: إذا كانت كتب تطبيق مكتب محفوظة داخل Android/data المحمي من النظام، استخدم المشاركة أو التصدير من داخل تطبيق مكتب)';
+      setMessage(`اكتمل فحص الذاكرة الكاملة: تمت إضافة/تحديث ${res.added} كتاب PDF${maktabInfo}.`);
+    }
+  };
 
   const handleSafAdd = async () => {
     setMessage(null);
@@ -97,14 +115,23 @@ export const SourcesScreen: React.FC = () => {
           )}
 
           <div className="mt-5 flex flex-wrap gap-2.5">
+            <button
+              type="button"
+              onClick={handleFullStorageScan}
+              className="inline-flex min-h-[44px] items-center gap-2 rounded-xl bg-[#0E4D3A] px-4 py-2 text-xs font-semibold text-white hover:bg-[#135D47] dark:bg-[#247D5E]"
+            >
+              <FolderPlus className="h-4 w-4" />
+              <span>إذن الوصول الكامل للذاكرة والفحص التلقائي</span>
+            </button>
+
             {hasSAF && (
               <button
                 type="button"
                 onClick={handleSafAdd}
-                className="inline-flex min-h-[44px] items-center gap-2 rounded-xl bg-[#0E4D3A] px-4 py-2 text-xs font-semibold text-white hover:bg-[#135D47] dark:bg-[#247D5E]"
+                className="inline-flex min-h-[44px] items-center gap-2 rounded-xl border border-[#0E4D3A]/18 px-4 py-2 text-xs font-semibold hover:bg-[#F3EFE6] dark:border-[#D8B25C]/20 dark:hover:bg-[#1B2D26]"
               >
                 <FolderPlus className="h-4 w-4" />
-                <span>ربط مجلد (SAF)</span>
+                <span>ربط مجلد محدد (SAF)</span>
               </button>
             )}
 
