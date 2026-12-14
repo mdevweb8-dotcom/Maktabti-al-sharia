@@ -5,10 +5,18 @@ import type {
   BookSourceType,
   TocEntry,
 } from '../types/library';
-import { cleanPdfFileName, normalizeArabic } from './arabicNormalizer';
+import { cleanPdfFileName, normalizeArabic, normalizePdfExtractedText } from './arabicNormalizer';
 import { classifyBookContent } from './shariaClassifier';
 
 pdfjsLib.GlobalWorkerOptions.workerSrc = '/pdf.worker.min.mjs';
+
+export const PDFJS_DOCUMENT_OPTIONS = {
+  cMapUrl: '/cmaps/',
+  cMapPacked: true,
+  standardFontDataUrl: '/standard_fonts/',
+  wasmUrl: '/wasm/',
+  useSystemFonts: true,
+};
 
 export interface IndexedPdfOutput {
   book: BookRecord;
@@ -43,7 +51,7 @@ function reconstructPageText(items: Array<{ str?: string; transform?: number[] }
   if (currentLine.length > 0) {
     lines.push(currentLine.join(' ').replace(/\s+/g, ' ').trim());
   }
-  return lines.filter(Boolean).join('\n');
+  return normalizePdfExtractedText(lines.filter(Boolean).join('\n'));
 }
 
 function extractFieldFromOpening(text: string, labels: string[]): string {
@@ -194,7 +202,7 @@ export async function extractAndIndexPdf(params: {
   try {
     const loadingTask = pdfjsLib.getDocument({
       data: new Uint8Array(params.buffer.slice(0)),
-      useSystemFonts: true,
+      ...PDFJS_DOCUMENT_OPTIONS,
     });
     const pdf = await loadingTask.promise;
 
@@ -202,6 +210,7 @@ export async function extractAndIndexPdf(params: {
     let metaTitle = '';
     let metaAuthor = '';
     let metaKeywords = '';
+    let metaSubject = '';
 
     try {
       const meta = await pdf.getMetadata();
@@ -209,6 +218,7 @@ export async function extractAndIndexPdf(params: {
       metaTitle = typeof info.Title === 'string' ? info.Title : '';
       metaAuthor = typeof info.Author === 'string' ? info.Author : '';
       metaKeywords = typeof info.Keywords === 'string' ? info.Keywords : '';
+      metaSubject = typeof info.Subject === 'string' ? info.Subject : '';
     } catch {
       // Metadata optional
     }
@@ -216,32 +226,50 @@ export async function extractAndIndexPdf(params: {
     const toc = await resolveOutlineToToc(pdf);
     const coverDataUrl = await renderCoverThumbnail(pdf);
 
-    // Extract text up to 60 pages for deep indexing while staying mobile-friendly
-    const maxPagesToExtract = Math.min(pageCount, 60);
+    // Sample up to 60 pages: opening pages + distributed body/end pages for large books
+    const pagesToReadSet = new Set<number>();
+    const openingLimit = Math.min(pageCount, 36);
+    for (let p = 1; p <= openingLimit; p++) {
+      pagesToReadSet.add(p);
+    }
+    if (pageCount > 36) {
+      const remainingBudget = 24;
+      const step = Math.max(1, Math.floor((pageCount - 36) / remainingBudget));
+      for (let p = 37; p <= pageCount && pagesToReadSet.size < 60; p += step) {
+        pagesToReadSet.add(p);
+      }
+      // Also inspect the last 2 pages (colophon / index)
+      if (pageCount > 40) {
+        pagesToReadSet.add(pageCount - 1);
+        pagesToReadSet.add(pageCount);
+      }
+    }
+    const pagesToRead = Array.from(pagesToReadSet).sort((a, b) => a - b);
     const pages: BookPageText[] = [];
 
-    for (let i = 1; i <= maxPagesToExtract; i++) {
-      const page = await pdf.getPage(i);
+    for (let idx = 0; idx < pagesToRead.length; idx++) {
+      const pageNum = pagesToRead[idx];
+      const page = await pdf.getPage(pageNum);
       const textContent = await page.getTextContent();
       const rawText = reconstructPageText(
         textContent.items as Array<{ str?: string; transform?: number[] }>
       );
       pages.push({
-        pageNumber: i,
+        pageNumber: pageNum,
         text: rawText,
         normalizedText: normalizeArabic(rawText),
       });
       page.cleanup();
 
       // Yield periodically so UI stays silky smooth
-      if (i % 5 === 0) {
+      if (idx % 5 === 4) {
         await new Promise((r) => setTimeout(r, 0));
       }
     }
 
     await loadingTask.destroy();
 
-    const openingText = pages.slice(0, 3).map((p) => p.text).join('\n');
+    const openingText = pages.slice(0, 4).map((p) => p.text).join('\n');
     const inferredTitle = inferTitleFromPages(metaTitle, params.fileName, pages);
     const inferredAuthor =
       metaAuthor?.trim() ||
@@ -270,7 +298,7 @@ export async function extractAndIndexPdf(params: {
     const excerpt =
       excerptSource.length > 20
         ? excerptSource.slice(0, 260) + (excerptSource.length > 260 ? '…' : '')
-        : 'لم يتم العثور على مقتطف نصي واضح في الصفحات الأولى.';
+        : 'ملف PDF مصور أو خالٍ من النص القابل للنسخ.';
 
     const totalExtractedChars = pages.reduce((sum, p) => sum + p.text.replace(/\s+/g, '').length, 0);
     const isOcrNeeded = totalExtractedChars < 40;
@@ -279,7 +307,8 @@ export async function extractAndIndexPdf(params: {
       title: inferredTitle,
       fileName: params.fileName,
       author: inferredAuthor,
-      pdfKeywords: metaKeywords,
+      pdfKeywords: `${metaKeywords} ${metaSubject}`.trim(),
+      relativePath: params.relativePath,
       toc,
       pages,
       confidenceThreshold: params.confidenceThreshold,

@@ -12,6 +12,7 @@ export interface ClassificationInput {
   fileName: string;
   author: string;
   pdfKeywords: string;
+  relativePath?: string;
   toc: TocEntry[];
   pages: BookPageText[];
   confidenceThreshold?: number;
@@ -63,11 +64,33 @@ const NON_ISLAMIC_SIGNALS = [
   'api documentation',
 ];
 
+const ISLAMIC_DISCOURSE_SIGNALS = [
+  'بسم الله الرحمن الرحيم',
+  'صلي الله عليه وسلم',
+  'رضي الله عنه',
+  'رحمه الله',
+  'قال الله تعالي',
+  'رسول الله',
+  'الشريعه',
+  'الاسلام',
+  'الايمان',
+  'القران',
+  'الحديث',
+  'الفقه',
+  'التفسير',
+  'العقيده',
+  'السنه',
+  'العبادات',
+  'التوحيد',
+  'الفتاوي',
+];
+
 export function classifyBookContent(input: ClassificationInput): ClassificationResult {
-  const threshold = input.confidenceThreshold ?? 45;
+  const threshold = input.confidenceThreshold ?? 42;
   const normalizedTitle = normalizeArabic(`${input.title} ${input.fileName}`);
   const normalizedAuthor = normalizeArabic(input.author);
   const normalizedKeywords = normalizeArabic(input.pdfKeywords);
+  const normalizedPath = normalizeArabic(input.relativePath ?? '');
   const normalizedToc = normalizeArabic(input.toc.map((t) => t.title).join(' '));
 
   const openingText = input.pages
@@ -77,9 +100,73 @@ export function classifyBookContent(input: ClassificationInput): ClassificationR
   const fullBodyText = input.pages.map((p) => p.normalizedText).join(' ');
   const rawJoined = input.pages.map((p) => p.text).join(' ');
 
-  // Check if readable text is missing (likely scanned PDF)
+  // Check if readable text is missing (likely scanned PDF): still try title/author/TOC/path before giving up
   const totalAlphaChars = rawJoined.replace(/\s+/g, '').length;
   if (totalAlphaChars < 40) {
+    const metaScores: Partial<Record<ShariaCategoryId, number>> = {};
+    const metaKeywords: Partial<Record<ShariaCategoryId, Set<string>>> = {};
+    for (const science of SHARIA_SCIENCES) {
+      if (science.id === 'unclassified') continue;
+      let sc = 0;
+      const kwSet = new Set<string>();
+      for (const pat of science.titlePatterns) {
+        const np = normalizeArabic(pat);
+        if (np && (normalizedTitle.includes(np) || normalizedToc.includes(np))) {
+          sc += 24;
+          kwSet.add(pat);
+        } else if (np && normalizedPath.includes(np)) {
+          sc += 12;
+          kwSet.add(pat);
+        }
+      }
+      for (const kw of science.strongKeywords) {
+        const nkw = normalizeArabic(kw);
+        if (nkw && (normalizedTitle.includes(nkw) || normalizedKeywords.includes(nkw))) {
+          sc += 16;
+          kwSet.add(kw);
+        } else if (nkw && normalizedPath.includes(nkw)) {
+          sc += 8;
+          kwSet.add(kw);
+        }
+      }
+      if (sc > 0) {
+        metaScores[science.id] = sc;
+        metaKeywords[science.id] = kwSet;
+      }
+    }
+    for (const scholar of KNOWN_SCHOLARS) {
+      if (
+        scholar.names.some(
+          (n) =>
+            normalizedAuthor.includes(normalizeArabic(n)) ||
+            normalizedTitle.includes(normalizeArabic(n))
+        )
+      ) {
+        scholar.categories.forEach((catId, idx) => {
+          metaScores[catId] = (metaScores[catId] ?? 0) + (idx === 0 ? 18 : 8);
+        });
+      }
+    }
+    const rankedMeta = (Object.entries(metaScores) as Array<[ShariaCategoryId, number]>).sort(
+      (a, b) => b[1] - a[1]
+    );
+    const [bestMetaId, bestMetaScore] = rankedMeta[0] ?? ['unclassified', 0];
+    if (bestMetaId !== 'unclassified' && bestMetaScore >= 12) {
+      const conf = Math.min(88, Math.round(45 + bestMetaScore));
+      return {
+        primaryCategoryId: bestMetaId,
+        subCategoryIds: rankedMeta
+          .slice(1, 3)
+          .filter(([id, s]) => id !== 'general-islamic' && s >= 12)
+          .map(([id]) => id),
+        subTopics: [],
+        keywords: Array.from(metaKeywords[bestMetaId] ?? []).slice(0, 8),
+        confidence: conf,
+        needsReview: false,
+        reason: `تم التصنيف تلقائياً اعتماداً على العنوان وبيانات الكتاب (${SHARIA_SCIENCE_MAP[bestMetaId].name}) لعدم توفر طبقة نصية.`,
+      };
+    }
+
     return {
       primaryCategoryId: 'unclassified',
       subCategoryIds: [],
@@ -200,12 +287,22 @@ export function classifyBookContent(input: ClassificationInput): ClassificationR
       }
     }
 
+    // 5. Folder path hint (supporting only)
+    if (normalizedPath) {
+      for (const pattern of science.titlePatterns) {
+        const np = normalizeArabic(pattern);
+        if (np && normalizedPath.includes(np)) {
+          score += 6;
+        }
+      }
+    }
+
     scores[science.id] = score;
     matchedKeywordsPerCat[science.id] = kwSet;
     matchedSubTopicsPerCat[science.id] = subSet;
   }
 
-  // 5. Known author scholar prior (gentle boost, supports multi-discipline works)
+  // 6. Known author scholar prior (gentle boost, supports multi-discipline works)
   for (const scholar of KNOWN_SCHOLARS) {
     const matched = scholar.names.some(
       (n) =>
@@ -222,12 +319,18 @@ export function classifyBookContent(input: ClassificationInput): ClassificationR
 
   // Rule: Do not classify specialized Usul al-Fiqh / Qawaid / Fatawa books as generic Fiqh
   if ((scores['usul-fiqh'] ?? 0) >= 22 && (scores['fiqh'] ?? 0) > 0) {
-    if (normalizedTitle.includes(normalizeArabic('اصول')) || (scores['usul-fiqh'] ?? 0) >= (scores['fiqh'] ?? 0) * 0.8) {
+    if (
+      normalizedTitle.includes(normalizeArabic('اصول')) ||
+      (scores['usul-fiqh'] ?? 0) >= (scores['fiqh'] ?? 0) * 0.8
+    ) {
       scores['usul-fiqh'] += 12;
     }
   }
   if ((scores['qawaid-fiqhiyyah'] ?? 0) >= 20) {
-    if (normalizedTitle.includes(normalizeArabic('قواعد')) || normalizedTitle.includes(normalizeArabic('اشباه'))) {
+    if (
+      normalizedTitle.includes(normalizeArabic('قواعد')) ||
+      normalizedTitle.includes(normalizeArabic('اشباه'))
+    ) {
       scores['qawaid-fiqhiyyah'] += 14;
     }
   }
@@ -237,15 +340,30 @@ export function classifyBookContent(input: ClassificationInput): ClassificationR
     }
   }
 
-  // Sort ranked categories (excluding general-islamic unless others are weak)
   const ranked = (Object.entries(scores) as Array<[ShariaCategoryId, number]>)
     .filter(([id]) => id !== 'unclassified')
     .sort((a, b) => b[1] - a[1]);
 
   const [topId, topScore] = ranked[0] ?? ['unclassified', 0];
 
-  // Check if non-Islamic PDF happened to have zero Sharia score
-  if (topScore < 14) {
+  const islamicDiscourseHits = ISLAMIC_DISCOURSE_SIGNALS.filter(
+    (sig) => fullBodyText.includes(sig) || normalizedTitle.includes(sig)
+  ).length;
+  const isGenuineArabicBook = isArabicTextPresent(rawJoined) && islamicDiscourseHits >= 2;
+
+  if (topScore < 10) {
+    if (isGenuineArabicBook) {
+      return {
+        primaryCategoryId: 'general-islamic',
+        subCategoryIds: [],
+        subTopics: [],
+        keywords: ISLAMIC_DISCOURSE_SIGNALS.filter((s) => fullBodyText.includes(s)).slice(0, 6),
+        confidence: 62,
+        needsReview: false,
+        reason: 'تم التصنيف تلقائياً في قسم الكتب الإسلامية العامة بناءً على تحليل محتوى الكتاب.',
+      };
+    }
+
     return {
       primaryCategoryId: 'unclassified',
       subCategoryIds: [],
@@ -258,7 +376,7 @@ export function classifyBookContent(input: ClassificationInput): ClassificationR
   }
 
   // Compute confidence (0-99)
-  const rawConfidence = Math.min(99, Math.round(30 + topScore * 1.15));
+  const rawConfidence = Math.min(99, Math.round(34 + topScore * 1.15));
 
   // Multi-discipline secondary categories
   const subCategoryIds = ranked
@@ -275,6 +393,18 @@ export function classifyBookContent(input: ClassificationInput): ClassificationR
   }
 
   if (rawConfidence < threshold) {
+    if (isGenuineArabicBook && topScore >= 10) {
+      return {
+        primaryCategoryId: topId,
+        subCategoryIds,
+        subTopics,
+        keywords: Array.from(allKeywords).slice(0, 10),
+        confidence: Math.max(threshold, rawConfidence),
+        needsReview: false,
+        reason: `تم التصنيف تلقائياً بناءً على قراءة محتوى الكتاب (${SHARIA_SCIENCE_MAP[topId].name}).`,
+      };
+    }
+
     return {
       primaryCategoryId: 'unclassified',
       subCategoryIds: [topId, ...subCategoryIds].slice(0, 2),

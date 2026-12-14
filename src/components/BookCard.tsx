@@ -30,13 +30,21 @@ export const BookCard: React.FC<BookCardProps> = ({
       ? Math.min(100, Math.round((book.lastReadPage / book.pageCount) * 100))
       : 0;
 
+  const openPrimaryAction = () => {
+    if (book.indexingStatus !== 'corrupted') {
+      onOpenReader(book.id);
+    } else {
+      onOpenDetail(book.id);
+    }
+  };
+
   return (
     <article className="group flex gap-3.5 rounded-2xl border border-[#0E4D3A]/12 bg-white p-3.5 transition-colors hover:border-[#0E4D3A]/30 dark:border-[#D8B25C]/15 dark:bg-[#111E19] dark:hover:border-[#D8B25C]/35">
       {/* Book Cover Thumbnail */}
       <button
         type="button"
-        onClick={() => onOpenDetail(book.id)}
-        aria-label={`تفاصيل كتاب ${book.title}`}
+        onClick={openPrimaryAction}
+        aria-label={`قراءة كتاب ${book.title}`}
         className={`relative shrink-0 overflow-hidden rounded-xl border border-[#0E4D3A]/15 bg-[#0E4D3A] text-right transition-transform duration-150 group-hover:scale-[1.02] dark:border-[#D8B25C]/20 ${
           compact ? 'h-24 w-17' : 'h-30 w-22'
         }`}
@@ -65,7 +73,7 @@ export const BookCard: React.FC<BookCardProps> = ({
           <div className="flex items-start justify-between gap-2">
             <button
               type="button"
-              onClick={() => onOpenDetail(book.id)}
+              onClick={openPrimaryAction}
               className="min-w-0 flex-1 text-right focus-visible:outline-none"
             >
               <h3 className="font-classical line-clamp-2 text-base font-bold leading-snug text-[#15221D] transition-colors group-hover:text-[#0E4D3A] dark:text-[#F1F5F3] dark:group-hover:text-[#D8B25C]">

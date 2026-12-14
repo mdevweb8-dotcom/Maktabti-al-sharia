@@ -17,7 +17,6 @@ export const UnclassifiedScreen: React.FC = () => {
           !b.isExcluded &&
           (b.primaryCategoryId === 'unclassified' ||
             b.indexingStatus === 'needs-review' ||
-            b.indexingStatus === 'ocr-needed' ||
             b.indexingStatus === 'corrupted')
       ),
     [books]
@@ -31,7 +30,7 @@ export const UnclassifiedScreen: React.FC = () => {
             <AlertCircle className="mt-0.5 h-5 w-5 shrink-0 text-[#9A6B21] dark:text-[#D8B25C]" />
             <div className="text-xs leading-relaxed text-[#4E615A] dark:text-[#A4B6AF]">
               لا يفرض المحرك تصنيفاً غير مؤكد، ولا يفقد أي ملف. ستجد هنا الملفات ذات الثقة
-              المنخفضة، والكتب المصورة التي تحتاج OCR، والوثائق غير الشرعية، والملفات التالفة
+              المنخفضة، والملفات المصورة دون عنوان واضح، والوثائق غير الشرعية، والملفات التالفة
               لتراجعها يدوياً أو تستبعدها من المكتبة.
             </div>
           </div>
@@ -54,7 +53,12 @@ export const UnclassifiedScreen: React.FC = () => {
                     <div className="min-w-0 flex-1">
                       <button
                         type="button"
-                        onClick={() => navigateTo({ screen: 'book-detail', bookId: book.id })}
+                        onClick={() =>
+                          navigateTo({
+                            screen: book.indexingStatus !== 'corrupted' ? 'reader' : 'book-detail',
+                            bookId: book.id,
+                          })
+                        }
                         className="text-right"
                       >
                         <h3 className="font-classical text-base font-bold text-[#15221D] hover:text-[#0E4D3A] dark:text-[#F1F5F3]">

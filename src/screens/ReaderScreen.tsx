@@ -5,9 +5,9 @@ import {
   BookmarkCheck,
   ChevronLeft,
   ChevronRight,
-  Highlighter,
   Info,
   List,
+  Maximize2,
   Moon,
   Search,
   StickyNote,
@@ -20,11 +20,159 @@ import React, { useCallback, useEffect, useRef, useState } from 'react';
 import { useLibrary } from '../context/LibraryContext';
 import { SHARIA_SCIENCE_MAP } from '../data/shariaSciences';
 import { normalizeArabic } from '../engine/arabicNormalizer';
+import { PDFJS_DOCUMENT_OPTIONS } from '../engine/pdfIndexer';
 import type { BookNoteRecord, BookmarkRecord, ReaderThemeMode } from '../types/library';
 
 pdfjsLib.GlobalWorkerOptions.workerSrc = '/pdf.worker.min.mjs';
 
 type ReaderPanel = 'none' | 'search' | 'bookmarks' | 'notes' | 'toc' | 'info';
+
+const MIN_ZOOM = 0.65;
+const MAX_ZOOM = 3.5;
+
+function clampZoom(val: number): number {
+  return Math.max(MIN_ZOOM, Math.min(MAX_ZOOM, Number(val.toFixed(2))));
+}
+
+interface PdfPageSlotProps {
+  pdfDoc: pdfjsLib.PDFDocumentProxy;
+  pageNumber: number;
+  baseWidth: number;
+  baseHeight: number;
+  scale: number;
+  isVisible: boolean;
+  readerTheme: ReaderThemeMode;
+  hasNotes: boolean;
+  onRegisterNode: (pageNumber: number, el: HTMLDivElement | null) => void;
+}
+
+const PdfPageSlot: React.FC<PdfPageSlotProps> = React.memo(
+  ({
+    pdfDoc,
+    pageNumber,
+    baseWidth,
+    baseHeight,
+    scale,
+    isVisible,
+    readerTheme,
+    hasNotes,
+    onRegisterNode,
+  }) => {
+    const canvasRef = useRef<HTMLCanvasElement | null>(null);
+    const renderTaskRef = useRef<pdfjsLib.RenderTask | null>(null);
+    const [dims, setDims] = useState<{ w: number; h: number }>({
+      w: Math.max(200, Math.floor(baseWidth * scale)),
+      h: Math.max(260, Math.floor(baseHeight * scale)),
+    });
+
+    useEffect(() => {
+      setDims({
+        w: Math.max(200, Math.floor(baseWidth * scale)),
+        h: Math.max(260, Math.floor(baseHeight * scale)),
+      });
+    }, [baseWidth, baseHeight, scale]);
+
+    useEffect(() => {
+      if (!isVisible) {
+        if (renderTaskRef.current) {
+          renderTaskRef.current.cancel();
+          renderTaskRef.current = null;
+        }
+        return;
+      }
+
+      let cancelled = false;
+
+      async function render() {
+        const canvas = canvasRef.current;
+        if (!canvas) return;
+        try {
+          if (renderTaskRef.current) {
+            renderTaskRef.current.cancel();
+          }
+          const page = await pdfDoc.getPage(pageNumber);
+          if (cancelled) {
+            page.cleanup();
+            return;
+          }
+
+          const viewport = page.getViewport({ scale });
+          const dpr = Math.min(window.devicePixelRatio || 1, 2.25);
+          const cssW = Math.floor(viewport.width);
+          const cssH = Math.floor(viewport.height);
+
+          setDims((prev) => (prev.w === cssW && prev.h === cssH ? prev : { w: cssW, h: cssH }));
+
+          canvas.width = Math.floor(viewport.width * dpr);
+          canvas.height = Math.floor(viewport.height * dpr);
+          canvas.style.width = `${cssW}px`;
+          canvas.style.height = `${cssH}px`;
+
+          const ctx = canvas.getContext('2d');
+          if (!ctx) {
+            page.cleanup();
+            return;
+          }
+
+          ctx.setTransform(dpr, 0, 0, dpr, 0, 0);
+          ctx.fillStyle = '#FFFFFF';
+          ctx.fillRect(0, 0, viewport.width, viewport.height);
+
+          const task = page.render({
+            canvasContext: ctx,
+            viewport,
+            canvas,
+          });
+          renderTaskRef.current = task;
+          await task.promise;
+          page.cleanup();
+        } catch {
+          // Cancelled or rapidly zoomed
+        }
+      }
+
+      render();
+      return () => {
+        cancelled = true;
+        if (renderTaskRef.current) {
+          renderTaskRef.current.cancel();
+          renderTaskRef.current = null;
+        }
+      };
+    }, [pdfDoc, pageNumber, scale, isVisible]);
+
+    const themeFilterClass =
+      readerTheme === 'night'
+        ? 'invert-[0.88] hue-rotate-180'
+        : readerTheme === 'sepia'
+          ? 'sepia-[0.26] brightness-[0.97]'
+          : '';
+
+    return (
+      <div
+        ref={(el) => onRegisterNode(pageNumber, el)}
+        data-page={pageNumber}
+        style={{ width: `${dims.w}px`, height: `${dims.h}px` }}
+        className={`relative shrink-0 overflow-hidden rounded-lg border border-black/10 bg-white shadow-md ${themeFilterClass}`}
+      >
+        {isVisible ? (
+          <canvas ref={canvasRef} className="block" />
+        ) : (
+          <div className="flex h-full w-full items-center justify-center bg-white text-xs text-neutral-400 tabular-nums">
+            صفحة {pageNumber}
+          </div>
+        )}
+
+        <div className="pointer-events-none absolute bottom-2 left-2 rounded-md bg-black/45 px-2 py-0.5 text-[10px] font-medium text-white tabular-nums">
+          {pageNumber}
+          {hasNotes ? ' · ملاحظة' : ''}
+        </div>
+      </div>
+    );
+  }
+);
+
+PdfPageSlot.displayName = 'PdfPageSlot';
 
 export const ReaderScreen: React.FC<{ bookId: string }> = ({ bookId }) => {
   const {
@@ -48,17 +196,41 @@ export const ReaderScreen: React.FC<{ bookId: string }> = ({ bookId }) => {
 
   const [pdfDoc, setPdfDoc] = useState<pdfjsLib.PDFDocumentProxy | null>(null);
   const [totalPages, setTotalPages] = useState<number>(book?.pageCount ?? 1);
-  const [currentPage, setCurrentPage] = useState<number>(() => {
-    const pendingJump = sessionStorage.getItem(`islamic_lib_jump_${bookId}`);
-    if (pendingJump) {
-      sessionStorage.removeItem(`islamic_lib_jump_${bookId}`);
-      const parsed = parseInt(pendingJump, 10);
-      if (!Number.isNaN(parsed) && parsed >= 1) return parsed;
-    }
-    return book?.lastReadPage && book.lastReadPage >= 1 ? book.lastReadPage : 1;
+  const [basePageSize, setBasePageSize] = useState<{ width: number; height: number }>({
+    width: 595,
+    height: 842,
   });
+  const [containerWidth, setContainerWidth] = useState<number>(
+    typeof window !== 'undefined' ? window.innerWidth : 390
+  );
 
-  const [zoom, setZoom] = useState<number>(settings.readerZoom || 1.15);
+  const initialTargetPageRef = useRef<number>(
+    (() => {
+      const pendingJump = sessionStorage.getItem(`islamic_lib_jump_${bookId}`);
+      if (pendingJump) {
+        sessionStorage.removeItem(`islamic_lib_jump_${bookId}`);
+        const parsed = parseInt(pendingJump, 10);
+        if (!Number.isNaN(parsed) && parsed >= 1) return parsed;
+      }
+      return book?.lastReadPage && book.lastReadPage >= 1 ? book.lastReadPage : 1;
+    })()
+  );
+
+  const [currentPage, setCurrentPage] = useState<number>(initialTargetPageRef.current);
+  const [visiblePages, setVisiblePages] = useState<Set<number>>(
+    () => new Set([initialTargetPageRef.current])
+  );
+
+  const [zoom, setZoom] = useState<number>(() => {
+    const z = settings.readerZoom;
+    if (!z || z > 2.2) return 1.0;
+    return clampZoom(z === 1.15 ? 1.0 : z);
+  });
+  const zoomRef = useRef(zoom);
+  zoomRef.current = zoom;
+
+  const [livePinchZoom, setLivePinchZoom] = useState<number | null>(null);
+
   const [readerTheme, setReaderTheme] = useState<ReaderThemeMode>(
     settings.readerTheme || (settings.theme === 'dark' ? 'night' : 'day')
   );
@@ -81,15 +253,47 @@ export const ReaderScreen: React.FC<{ bookId: string }> = ({ bookId }) => {
   const [noteContent, setNoteContent] = useState('');
   const [noteQuote, setNoteQuote] = useState('');
   const [highlightColor, setHighlightColor] = useState<BookNoteRecord['highlightColor']>('gold');
-  const [currentPageText, setCurrentPageText] = useState('');
 
-  const canvasRef = useRef<HTMLCanvasElement>(null);
-  const renderTaskRef = useRef<pdfjsLib.RenderTask | null>(null);
+  const viewportRef = useRef<HTMLDivElement>(null);
+  const pagesWrapperRef = useRef<HTMLDivElement>(null);
+  const pageNodesRef = useRef<Map<number, HTMLDivElement>>(new Map());
+  const didInitialScrollRef = useRef(false);
+
+  // Pinch & double-tap gesture state refs
+  const pinchRef = useRef<{
+    startDist: number;
+    startZoom: number;
+    lastFactor: number;
+    midX: number;
+    midY: number;
+  } | null>(null);
+  const lastTapRef = useRef<{ time: number; x: number; y: number } | null>(null);
+
+  // Fit-to-width scale calculation
+  const targetFitWidth = Math.max(260, Math.min(containerWidth - 16, 900));
+  const fitScale = targetFitWidth / Math.max(1, basePageSize.width);
+  const effectiveRenderScale = fitScale * zoom;
+
+  // Measure viewport width dynamically
+  useEffect(() => {
+    const el = viewportRef.current;
+    if (!el) return;
+    const updateWidth = () => {
+      if (el.clientWidth > 0) {
+        setContainerWidth(el.clientWidth);
+      }
+    };
+    updateWidth();
+    const ro = new ResizeObserver(updateWidth);
+    ro.observe(el);
+    return () => ro.disconnect();
+  }, [activePanel]);
 
   // Load PDF document
   useEffect(() => {
     let active = true;
     let currentTask: pdfjsLib.PDFDocumentLoadingTask | null = null;
+    didInitialScrollRef.current = false;
 
     async function load() {
       setLoadingPdf(true);
@@ -101,7 +305,7 @@ export const ReaderScreen: React.FC<{ bookId: string }> = ({ bookId }) => {
         }
         const task = pdfjsLib.getDocument({
           data: new Uint8Array(buffer.slice(0)),
-          useSystemFonts: true,
+          ...PDFJS_DOCUMENT_OPTIONS,
         });
         currentTask = task;
         const loadedDoc = await task.promise;
@@ -109,6 +313,20 @@ export const ReaderScreen: React.FC<{ bookId: string }> = ({ bookId }) => {
           await task.destroy();
           return;
         }
+
+        const firstPage = await loadedDoc.getPage(1);
+        const vp = firstPage.getViewport({ scale: 1 });
+        firstPage.cleanup();
+
+        if (!active) {
+          await task.destroy();
+          return;
+        }
+
+        setBasePageSize({
+          width: Math.max(100, vp.width),
+          height: Math.max(100, vp.height),
+        });
         setPdfDoc(loadedDoc);
         setTotalPages(loadedDoc.numPages || 1);
       } catch (err) {
@@ -127,7 +345,6 @@ export const ReaderScreen: React.FC<{ bookId: string }> = ({ bookId }) => {
     };
   }, [bookId, getBookPdfBuffer]);
 
-  // Load bookmarks and notes
   const refreshAnnotations = useCallback(async () => {
     const [bms, nts] = await Promise.all([getBookmarks(bookId), getNotes(bookId)]);
     setBookmarks(bms.sort((a, b) => a.pageNumber - b.pageNumber));
@@ -138,75 +355,258 @@ export const ReaderScreen: React.FC<{ bookId: string }> = ({ bookId }) => {
     refreshAnnotations();
   }, [refreshAnnotations]);
 
-  // Persist reading position on every page change
+  // Persist reading position smoothly (debounced)
   useEffect(() => {
     setPageInput(String(currentPage));
-    updateReadingPosition(bookId, currentPage);
+    const t = setTimeout(() => {
+      updateReadingPosition(bookId, currentPage);
+    }, 350);
+    return () => clearTimeout(t);
   }, [bookId, currentPage, updateReadingPosition]);
 
-  // Render current PDF page onto canvas
-  useEffect(() => {
-    if (!pdfDoc || !canvasRef.current) return;
-    let cancelled = false;
+  const registerPageNode = useCallback((pageNumber: number, el: HTMLDivElement | null) => {
+    if (el) {
+      pageNodesRef.current.set(pageNumber, el);
+    } else {
+      pageNodesRef.current.delete(pageNumber);
+    }
+  }, []);
 
-    async function renderPage() {
-      if (!pdfDoc || !canvasRef.current) return;
-      const clamped = Math.max(1, Math.min(currentPage, pdfDoc.numPages));
-      if (clamped !== currentPage) {
-        setCurrentPage(clamped);
-        return;
-      }
-
-      try {
-        if (renderTaskRef.current) {
-          renderTaskRef.current.cancel();
+  const scrollToPage = useCallback(
+    (target: number) => {
+      const clamped = Math.max(1, Math.min(target, totalPages));
+      setCurrentPage(clamped);
+      setVisiblePages((prev) => {
+        const next = new Set(prev);
+        for (let p = Math.max(1, clamped - 2); p <= Math.min(totalPages, clamped + 2); p++) {
+          next.add(p);
         }
-        const page = await pdfDoc.getPage(clamped);
-        if (cancelled) return;
+        return next;
+      });
+      requestAnimationFrame(() => {
+        const node = pageNodesRef.current.get(clamped);
+        if (node) {
+          node.scrollIntoView({ behavior: 'auto', block: 'start' });
+        }
+      });
+    },
+    [totalPages]
+  );
 
-        const dpr = Math.min(window.devicePixelRatio || 1, 2);
-        const viewport = page.getViewport({ scale: zoom });
-        const canvas = canvasRef.current;
-        if (!canvas) return;
-        const ctx = canvas.getContext('2d');
-        if (!ctx) return;
-
-        canvas.width = Math.floor(viewport.width * dpr);
-        canvas.height = Math.floor(viewport.height * dpr);
-        canvas.style.width = `${Math.floor(viewport.width)}px`;
-        canvas.style.height = `${Math.floor(viewport.height)}px`;
-
-        ctx.setTransform(dpr, 0, 0, dpr, 0, 0);
-        ctx.fillStyle = '#FFFFFF';
-        ctx.fillRect(0, 0, viewport.width, viewport.height);
-
-        const task = page.render({
-          canvasContext: ctx,
-          viewport,
-          canvas,
-        });
-        renderTaskRef.current = task;
-        await task.promise;
-
-        // Extract selectable text for highlighting/copying
-        const content = await page.getTextContent();
-        const text = (content.items as Array<{ str?: string }>)
-          .map((it) => it.str ?? '')
-          .join(' ')
-          .replace(/\s+/g, ' ')
-          .trim();
-        if (!cancelled) setCurrentPageText(text);
-        page.cleanup();
-      } catch {
-        // Cancelled render on rapid page flip
+  // Initial scroll to saved lastReadPage / TOC jump once PDF pages mount
+  useEffect(() => {
+    if (!loadingPdf && pdfDoc && !didInitialScrollRef.current) {
+      didInitialScrollRef.current = true;
+      const target = Math.max(1, Math.min(initialTargetPageRef.current, totalPages));
+      if (target > 1) {
+        requestAnimationFrame(() => scrollToPage(target));
       }
     }
+  }, [loadingPdf, pdfDoc, totalPages, scrollToPage]);
 
-    renderPage();
-    return () => {
-      cancelled = true;
+  // IntersectionObserver for lazy virtualization + active page tracking
+  useEffect(() => {
+    const root = viewportRef.current;
+    if (!root || !pdfDoc || loadingPdf) return;
+
+    const io = new IntersectionObserver(
+      (entries) => {
+        setVisiblePages((prev) => {
+          const next = new Set(prev);
+          let changed = false;
+          for (const entry of entries) {
+            const pNum = Number((entry.target as HTMLElement).dataset.page);
+            if (!pNum) continue;
+            if (entry.isIntersecting) {
+              for (let p = Math.max(1, pNum - 1); p <= Math.min(totalPages, pNum + 1); p++) {
+                if (!next.has(p)) {
+                  next.add(p);
+                  changed = true;
+                }
+              }
+            }
+          }
+          // Cap offscreen canvases to keep mobile memory light
+          if (next.size > 14) {
+            for (const p of Array.from(next)) {
+              if (Math.abs(p - currentPage) > 4) {
+                next.delete(p);
+                changed = true;
+              }
+            }
+          }
+          return changed ? next : prev;
+        });
+      },
+      { root, rootMargin: '850px 0px', threshold: 0.01 }
+    );
+
+    pageNodesRef.current.forEach((node) => io.observe(node));
+    return () => io.disconnect();
+  }, [pdfDoc, loadingPdf, totalPages, currentPage]);
+
+  // Track center-most visible page while scrolling
+  useEffect(() => {
+    const vp = viewportRef.current;
+    if (!vp || !pdfDoc) return;
+
+    let rafId = 0;
+    const onScroll = () => {
+      if (rafId) return;
+      rafId = requestAnimationFrame(() => {
+        rafId = 0;
+        const vpRect = vp.getBoundingClientRect();
+        const centerY = vpRect.top + vpRect.height * 0.42;
+        let bestPage = currentPage;
+        let bestDist = Infinity;
+
+        pageNodesRef.current.forEach((node, pNum) => {
+          const r = node.getBoundingClientRect();
+          const mid = (r.top + r.bottom) / 2;
+          const dist = Math.abs(mid - centerY);
+          if (dist < bestDist) {
+            bestDist = dist;
+            bestPage = pNum;
+          }
+        });
+
+        if (bestPage !== currentPage) {
+          setCurrentPage(bestPage);
+        }
+      });
     };
-  }, [pdfDoc, currentPage, zoom]);
+
+    vp.addEventListener('scroll', onScroll, { passive: true });
+    return () => {
+      vp.removeEventListener('scroll', onScroll);
+      if (rafId) cancelAnimationFrame(rafId);
+    };
+  }, [pdfDoc, currentPage]);
+
+  const applyZoomWithFocalPoint = useCallback(
+    async (nextZoomRaw: number, focalClientX?: number, focalClientY?: number) => {
+      const nextZoom = clampZoom(nextZoomRaw);
+      const prevZoom = zoomRef.current;
+      const vp = viewportRef.current;
+
+      if (vp && focalClientX !== undefined && focalClientY !== undefined) {
+        const rect = vp.getBoundingClientRect();
+        const offsetX = focalClientX - rect.left;
+        const offsetY = focalClientY - rect.top;
+        const contentX = vp.scrollLeft + offsetX;
+        const contentY = vp.scrollTop + offsetY;
+        const ratio = nextZoom / prevZoom;
+
+        setZoom(nextZoom);
+        requestAnimationFrame(() => {
+          vp.scrollLeft = Math.max(0, contentX * ratio - offsetX);
+          vp.scrollTop = Math.max(0, contentY * ratio - offsetY);
+        });
+      } else {
+        setZoom(nextZoom);
+      }
+
+      await updateSettings({ readerZoom: nextZoom });
+    },
+    [updateSettings]
+  );
+
+  // Two-finger pinch-to-zoom, double-tap zoom, and desktop Ctrl+Wheel zoom
+  useEffect(() => {
+    const vp = viewportRef.current;
+    if (!vp) return;
+
+    const getTouchDist = (t1: Touch, t2: Touch) =>
+      Math.hypot(t1.clientX - t2.clientX, t1.clientY - t2.clientY);
+
+    const handleTouchStart = (e: TouchEvent) => {
+      if (e.touches.length === 2) {
+        const t1 = e.touches[0];
+        const t2 = e.touches[1];
+        pinchRef.current = {
+          startDist: Math.max(10, getTouchDist(t1, t2)),
+          startZoom: zoomRef.current,
+          lastFactor: 1,
+          midX: (t1.clientX + t2.clientX) / 2,
+          midY: (t1.clientY + t2.clientY) / 2,
+        };
+      } else if (e.touches.length === 1) {
+        const t = e.touches[0];
+        const now = Date.now();
+        const prevTap = lastTapRef.current;
+        if (
+          prevTap &&
+          now - prevTap.time < 280 &&
+          Math.hypot(t.clientX - prevTap.x, t.clientY - prevTap.y) < 36
+        ) {
+          lastTapRef.current = null;
+          const targetZoom = zoomRef.current > 1.25 ? 1.0 : 1.85;
+          applyZoomWithFocalPoint(targetZoom, t.clientX, t.clientY);
+        } else {
+          lastTapRef.current = { time: now, x: t.clientX, y: t.clientY };
+        }
+      }
+    };
+
+    const handleTouchMove = (e: TouchEvent) => {
+      if (e.touches.length === 2 && pinchRef.current) {
+        e.preventDefault();
+        const t1 = e.touches[0];
+        const t2 = e.touches[1];
+        const dist = Math.max(10, getTouchDist(t1, t2));
+        const rawFactor = dist / pinchRef.current.startDist;
+        const clampedZoom = clampZoom(pinchRef.current.startZoom * rawFactor);
+        const visualScale = clampedZoom / pinchRef.current.startZoom;
+
+        pinchRef.current.lastFactor = visualScale;
+        pinchRef.current.midX = (t1.clientX + t2.clientX) / 2;
+        pinchRef.current.midY = (t1.clientY + t2.clientY) / 2;
+
+        if (pagesWrapperRef.current) {
+          pagesWrapperRef.current.style.transformOrigin = 'top center';
+          pagesWrapperRef.current.style.transform = `scale(${visualScale})`;
+        }
+        setLivePinchZoom(clampedZoom);
+      }
+    };
+
+    const handleTouchEndOrCancel = (e: TouchEvent) => {
+      if (pinchRef.current && e.touches.length < 2) {
+        const { startZoom, lastFactor, midX, midY } = pinchRef.current;
+        pinchRef.current = null;
+        if (pagesWrapperRef.current) {
+          pagesWrapperRef.current.style.transform = '';
+        }
+        setLivePinchZoom(null);
+        const finalZoom = clampZoom(startZoom * lastFactor);
+        if (Math.abs(finalZoom - startZoom) > 0.02) {
+          applyZoomWithFocalPoint(finalZoom, midX, midY);
+        }
+      }
+    };
+
+    const handleWheel = (e: WheelEvent) => {
+      if (e.ctrlKey || e.metaKey) {
+        e.preventDefault();
+        const delta = e.deltaY < 0 ? 0.14 : -0.14;
+        applyZoomWithFocalPoint(zoomRef.current + delta, e.clientX, e.clientY);
+      }
+    };
+
+    vp.addEventListener('touchstart', handleTouchStart, { passive: true });
+    vp.addEventListener('touchmove', handleTouchMove, { passive: false });
+    vp.addEventListener('touchend', handleTouchEndOrCancel, { passive: true });
+    vp.addEventListener('touchcancel', handleTouchEndOrCancel, { passive: true });
+    vp.addEventListener('wheel', handleWheel, { passive: false });
+
+    return () => {
+      vp.removeEventListener('touchstart', handleTouchStart);
+      vp.removeEventListener('touchmove', handleTouchMove);
+      vp.removeEventListener('touchend', handleTouchEndOrCancel);
+      vp.removeEventListener('touchcancel', handleTouchEndOrCancel);
+      vp.removeEventListener('wheel', handleWheel);
+    };
+  }, [applyZoomWithFocalPoint]);
 
   const handleRunInBookSearch = async (e: React.FormEvent) => {
     e.preventDefault();
@@ -252,34 +652,21 @@ export const ReaderScreen: React.FC<{ bookId: string }> = ({ bookId }) => {
     setSearchingBook(false);
   };
 
-  const handleCaptureSelectionForHighlight = () => {
-    const sel = window.getSelection()?.toString().trim();
-    if (sel) {
-      setNoteQuote(sel);
-      setActivePanel('notes');
-    }
-  };
-
-  const handleChangeZoom = async (delta: number) => {
-    const next = Math.max(0.7, Math.min(2.4, Number((zoom + delta).toFixed(2))));
-    setZoom(next);
-    await updateSettings({ readerZoom: next });
-  };
-
   const handleCycleReaderTheme = async (mode: ReaderThemeMode) => {
     setReaderTheme(mode);
     await updateSettings({ readerTheme: mode });
   };
 
   const currentPageBookmarked = bookmarks.some((b) => b.pageNumber === currentPage);
-  const currentPageNotes = notes.filter((n) => n.pageNumber === currentPage);
+  const notesPageSet = new Set(notes.map((n) => n.pageNumber));
+  const displayedZoomPct = Math.round((livePinchZoom ?? zoom) * 100);
 
   const shellBg =
     readerTheme === 'night'
       ? 'bg-[#09110E] text-[#E6ECE9]'
       : readerTheme === 'sepia'
-        ? 'bg-[#F4ECD8] text-[#2F261A]'
-        : 'bg-[#F6F4EF] text-[#17231E]';
+        ? 'bg-[#EAE0C8] text-[#2F261A]'
+        : 'bg-[#E8E4DA] text-[#17231E]';
 
   const barBg =
     readerTheme === 'night'
@@ -289,22 +676,22 @@ export const ReaderScreen: React.FC<{ bookId: string }> = ({ bookId }) => {
         : 'bg-white border-[#0E4D3A]/12 text-[#17231E]';
 
   return (
-    <div className={`flex min-h-screen flex-col ${shellBg}`}>
+    <div className={`flex h-screen flex-col overflow-hidden ${shellBg}`}>
       {/* Top Reader Toolbar */}
-      <header className={`sticky top-0 z-30 border-b px-3 py-2 ${barBg}`}>
+      <header className={`z-30 shrink-0 border-b px-3 py-2 ${barBg}`}>
         <div className="mx-auto flex max-w-7xl items-center justify-between gap-2">
           <div className="flex min-w-0 items-center gap-2">
             <button
               type="button"
               onClick={goBack}
               aria-label="الرجوع إلى المكتبة"
-              className="flex h-11 w-11 shrink-0 items-center justify-center rounded-xl hover:bg-black/5 dark:hover:bg-white/10"
+              className="flex h-10 w-10 shrink-0 items-center justify-center rounded-xl hover:bg-black/5 dark:hover:bg-white/10"
             >
               <ArrowRight className="h-5 w-5" />
             </button>
             <div className="min-w-0">
               <h1 className="font-classical truncate text-sm font-bold sm:text-base">
-                {book?.title || 'قارئ الكتب'}
+                {book?.title || 'قارئ PDF'}
               </h1>
               <p className="tabular-nums truncate text-[11px] opacity-75">
                 صفحة {currentPage} من {totalPages}
@@ -313,7 +700,6 @@ export const ReaderScreen: React.FC<{ bookId: string }> = ({ bookId }) => {
           </div>
 
           <div className="flex shrink-0 items-center gap-1">
-            {/* Search toggle */}
             <button
               type="button"
               onClick={() => setActivePanel(activePanel === 'search' ? 'none' : 'search')}
@@ -325,7 +711,6 @@ export const ReaderScreen: React.FC<{ bookId: string }> = ({ bookId }) => {
               <Search className="h-4.5 w-4.5" />
             </button>
 
-            {/* Bookmark toggle */}
             <button
               type="button"
               onClick={() => setActivePanel(activePanel === 'bookmarks' ? 'none' : 'bookmarks')}
@@ -345,11 +730,10 @@ export const ReaderScreen: React.FC<{ bookId: string }> = ({ bookId }) => {
               )}
             </button>
 
-            {/* Notes & Highlights toggle */}
             <button
               type="button"
               onClick={() => setActivePanel(activePanel === 'notes' ? 'none' : 'notes')}
-              aria-label="الملاحظات والتظليل"
+              aria-label="الملاحظات"
               className={`flex h-10 w-10 items-center justify-center rounded-xl transition-colors ${
                 activePanel === 'notes' ? 'bg-[#0E4D3A] text-white' : 'hover:bg-black/5'
               }`}
@@ -357,7 +741,6 @@ export const ReaderScreen: React.FC<{ bookId: string }> = ({ bookId }) => {
               <StickyNote className="h-4.5 w-4.5" />
             </button>
 
-            {/* TOC toggle */}
             <button
               type="button"
               onClick={() => setActivePanel(activePanel === 'toc' ? 'none' : 'toc')}
@@ -369,7 +752,6 @@ export const ReaderScreen: React.FC<{ bookId: string }> = ({ bookId }) => {
               <List className="h-4.5 w-4.5" />
             </button>
 
-            {/* Info toggle */}
             <button
               type="button"
               onClick={() => setActivePanel(activePanel === 'info' ? 'none' : 'info')}
@@ -384,16 +766,17 @@ export const ReaderScreen: React.FC<{ bookId: string }> = ({ bookId }) => {
         </div>
       </header>
 
-      {/* Main Reader Area + Inline Side Panel (No Modals!) */}
-      <div className="mx-auto flex w-full max-w-7xl flex-1 flex-col lg:flex-row">
-        {/* Inline Tools Panel when active */}
+      {/* Main Reader Area + Inline Side Panel */}
+      <div className="mx-auto flex min-h-0 w-full max-w-7xl flex-1 flex-col lg:flex-row">
         {activePanel !== 'none' && (
-          <aside className={`w-full border-b p-4 lg:w-88 lg:shrink-0 lg:border-b-0 lg:border-l ${barBg}`}>
+          <aside
+            className={`max-h-[42vh] w-full overflow-y-auto border-b p-4 lg:max-h-none lg:w-88 lg:shrink-0 lg:border-b-0 lg:border-l ${barBg}`}
+          >
             <div className="mb-3 flex items-center justify-between">
               <h2 className="font-classical text-base font-bold">
-                {activePanel === 'search' && 'البحث داخل نص الكتاب'}
+                {activePanel === 'search' && 'البحث داخل صفحات الكتاب'}
                 {activePanel === 'bookmarks' && 'العلامات المرجعية'}
-                {activePanel === 'notes' && 'الملاحظات والتظليل'}
+                {activePanel === 'notes' && 'الملاحظات والفوائد'}
                 {activePanel === 'toc' && 'فهرس الكتاب'}
                 {activePanel === 'info' && 'بطاقة الكتاب'}
               </h2>
@@ -424,7 +807,7 @@ export const ReaderScreen: React.FC<{ bookId: string }> = ({ bookId }) => {
                     بحث
                   </button>
                 </form>
-                <div className="max-h-96 space-y-2 overflow-y-auto">
+                <div className="max-h-72 space-y-2 overflow-y-auto">
                   {searchingBook && <p className="text-xs opacity-75">جاري البحث في الصفحات...</p>}
                   {!searchingBook && searchMatches.length === 0 && inBookQuery.trim() && (
                     <p className="text-xs opacity-75">لم يتم العثور على نتائج مطابقة.</p>
@@ -433,7 +816,7 @@ export const ReaderScreen: React.FC<{ bookId: string }> = ({ bookId }) => {
                     <button
                       key={`${m.pageNumber}-${idx}`}
                       type="button"
-                      onClick={() => setCurrentPage(m.pageNumber)}
+                      onClick={() => scrollToPage(m.pageNumber)}
                       className="block w-full rounded-xl border border-current/12 p-2.5 text-right text-xs transition-colors hover:bg-black/5"
                     >
                       <div className="tabular-nums font-bold text-[#0E4D3A] dark:text-[#D8B25C]">
@@ -472,7 +855,7 @@ export const ReaderScreen: React.FC<{ bookId: string }> = ({ bookId }) => {
                   </button>
                 </form>
 
-                <div className="max-h-80 space-y-2 overflow-y-auto">
+                <div className="max-h-64 space-y-2 overflow-y-auto">
                   {bookmarks.length === 0 && (
                     <p className="text-xs opacity-75">لا توجد علامات مرجعية محفوظة لهذا الكتاب.</p>
                   )}
@@ -483,10 +866,10 @@ export const ReaderScreen: React.FC<{ bookId: string }> = ({ bookId }) => {
                     >
                       <button
                         type="button"
-                        onClick={() => setCurrentPage(bm.pageNumber)}
+                        onClick={() => scrollToPage(bm.pageNumber)}
                         className="min-w-0 flex-1 text-right"
                       >
-                        <div className="font-semibold truncate">{bm.label}</div>
+                        <div className="truncate font-semibold">{bm.label}</div>
                         <div className="tabular-nums text-[11px] opacity-70">
                           صفحة {bm.pageNumber}
                         </div>
@@ -525,7 +908,7 @@ export const ReaderScreen: React.FC<{ bookId: string }> = ({ bookId }) => {
                     type="text"
                     value={noteQuote}
                     onChange={(e) => setNoteQuote(e.target.value)}
-                    placeholder="نص مقتبس أو مظلل (اختياري)"
+                    placeholder="عبارة مرجعية (اختياري)"
                     className="h-10 w-full rounded-xl border border-current/20 bg-transparent px-3 text-xs"
                   />
                   <textarea
@@ -537,14 +920,14 @@ export const ReaderScreen: React.FC<{ bookId: string }> = ({ bookId }) => {
                   />
                   <div className="flex items-center justify-between gap-2">
                     <div className="flex items-center gap-1.5 text-[11px]">
-                      <span>لون التظليل:</span>
+                      <span>اللون:</span>
                       {(['gold', 'emerald', 'amber'] as const).map((c) => (
                         <button
                           key={c}
                           type="button"
                           onClick={() => setHighlightColor(c)}
                           className={`h-6 w-6 rounded-full border-2 ${
-                            highlightColor === c ? 'border-current scale-110' : 'border-transparent'
+                            highlightColor === c ? 'scale-110 border-current' : 'border-transparent'
                           } ${
                             c === 'gold'
                               ? 'bg-[#D8B25C]'
@@ -565,19 +948,19 @@ export const ReaderScreen: React.FC<{ bookId: string }> = ({ bookId }) => {
                   </div>
                 </form>
 
-                <div className="max-h-72 space-y-2 overflow-y-auto">
+                <div className="max-h-60 space-y-2 overflow-y-auto">
                   {notes.length === 0 && (
-                    <p className="text-xs opacity-75">لا توجد ملاحظات أو تظليلات محفوظة بعد.</p>
+                    <p className="text-xs opacity-75">لا توجد ملاحظات محفوظة بعد.</p>
                   )}
                   {notes.map((n) => (
                     <div
                       key={n.id}
-                      className="rounded-xl border border-current/12 p-3 text-xs space-y-1.5"
+                      className="space-y-1.5 rounded-xl border border-current/12 p-3 text-xs"
                     >
                       <div className="flex items-center justify-between">
                         <button
                           type="button"
-                          onClick={() => setCurrentPage(n.pageNumber)}
+                          onClick={() => scrollToPage(n.pageNumber)}
                           className="tabular-nums font-bold text-[#0E4D3A] dark:text-[#D8B25C]"
                         >
                           صفحة {n.pageNumber}
@@ -594,19 +977,7 @@ export const ReaderScreen: React.FC<{ bookId: string }> = ({ bookId }) => {
                           <Trash2 className="h-3.5 w-3.5" />
                         </button>
                       </div>
-                      {n.quote && (
-                        <p
-                          className={`rounded-lg px-2 py-1 italic ${
-                            n.highlightColor === 'emerald'
-                              ? 'bg-[#2FA37C]/20'
-                              : n.highlightColor === 'amber'
-                                ? 'bg-amber-500/20'
-                                : 'bg-[#D8B25C]/25'
-                          }`}
-                        >
-                          «{n.quote}»
-                        </p>
-                      )}
+                      {n.quote && <p className="rounded-lg bg-[#D8B25C]/20 px-2 py-1">«{n.quote}»</p>}
                       {n.content && <p>{n.content}</p>}
                     </div>
                   ))}
@@ -615,13 +986,13 @@ export const ReaderScreen: React.FC<{ bookId: string }> = ({ bookId }) => {
             )}
 
             {activePanel === 'toc' && (
-              <div className="max-h-96 space-y-1 overflow-y-auto">
+              <div className="max-h-80 space-y-1 overflow-y-auto">
                 {book?.toc && book.toc.length > 0 ? (
                   book.toc.map((entry, idx) => (
                     <button
                       key={`${entry.title}-${idx}`}
                       type="button"
-                      onClick={() => setCurrentPage(entry.pageNumber)}
+                      onClick={() => scrollToPage(entry.pageNumber)}
                       className="flex w-full items-center justify-between rounded-xl px-2.5 py-2 text-right text-xs hover:bg-black/5"
                     >
                       <span className="truncate">{entry.title}</span>
@@ -664,76 +1035,64 @@ export const ReaderScreen: React.FC<{ bookId: string }> = ({ bookId }) => {
           </aside>
         )}
 
-        {/* PDF Canvas Viewport */}
-        <main className="flex flex-1 flex-col items-center overflow-auto px-3 py-5">
+        {/* Real Continuous Multi-Page PDF Scroll & Pinch-to-Zoom Viewport */}
+        <main
+          ref={viewportRef}
+          dir="ltr"
+          style={{ touchAction: 'pan-x pan-y' }}
+          className="relative flex-1 overflow-auto px-2 py-4"
+        >
           {loadingPdf && (
-            <div className="my-20 text-sm opacity-75">جاري فتح صفحات الكتاب...</div>
+            <div dir="rtl" className="my-24 text-center text-sm opacity-75">
+              جاري فتح ملف PDF...
+            </div>
           )}
 
           {pdfError && (
-            <div className="my-12 max-w-md rounded-2xl border border-red-500/30 bg-red-500/10 p-6 text-center text-sm">
+            <div
+              dir="rtl"
+              className="mx-auto my-12 max-w-md rounded-2xl border border-red-500/30 bg-red-500/10 p-6 text-center text-sm"
+            >
               {pdfError}
             </div>
           )}
 
-          {!loadingPdf && !pdfError && (
-            <div className="flex flex-col items-center gap-4">
-              {/* Saved highlights/notes indicator on current page */}
-              {currentPageNotes.length > 0 && (
-                <button
-                  type="button"
-                  onClick={() => setActivePanel('notes')}
-                  className="rounded-xl border border-[#D8B25C]/40 bg-[#D8B25C]/15 px-3.5 py-1.5 text-xs font-medium"
-                >
-                  توجد {currentPageNotes.length} ملاحظات/تظليلات محفوظة في هذه الصفحة
-                </button>
-              )}
-
-              <div
-                className={`overflow-hidden rounded-xl border border-black/10 shadow-md ${
-                  readerTheme === 'night'
-                    ? 'invert-[0.88] hue-rotate-180'
-                    : readerTheme === 'sepia'
-                      ? 'sepia-[0.28]'
-                      : ''
-                }`}
-              >
-                <canvas ref={canvasRef} className="block max-w-full" />
-              </div>
-
-              {/* Selectable extracted text strip for highlighting / copying on current page */}
-              {currentPageText && (
-                <details className={`w-full max-w-2xl rounded-2xl border p-3 text-xs ${barBg}`}>
-                  <summary className="cursor-pointer font-semibold">
-                    عرض النص المستخرج للصفحة {currentPage} (للنسخ والتظليل)
-                  </summary>
-                  <p className="font-classical mt-2.5 select-text leading-loose opacity-90">
-                    {currentPageText}
-                  </p>
-                  <button
-                    type="button"
-                    onClick={handleCaptureSelectionForHighlight}
-                    className="mt-2 inline-flex items-center gap-1.5 rounded-lg bg-[#0E4D3A] px-3 py-1.5 text-[11px] font-semibold text-white"
-                  >
-                    <Highlighter className="h-3.5 w-3.5" />
-                    <span>تظليل النص المحدد وحفظه في الملاحظات</span>
-                  </button>
-                </details>
-              )}
+          {!loadingPdf && !pdfError && pdfDoc && (
+            <div
+              ref={pagesWrapperRef}
+              className="mx-auto flex w-max min-w-full flex-col items-center gap-3 pb-6"
+            >
+              {Array.from({ length: totalPages }, (_, idx) => {
+                const pageNum = idx + 1;
+                return (
+                  <PdfPageSlot
+                    key={pageNum}
+                    pdfDoc={pdfDoc}
+                    pageNumber={pageNum}
+                    baseWidth={basePageSize.width}
+                    baseHeight={basePageSize.height}
+                    scale={effectiveRenderScale}
+                    isVisible={visiblePages.has(pageNum)}
+                    readerTheme={readerTheme}
+                    hasNotes={notesPageSet.has(pageNum)}
+                    onRegisterNode={registerPageNode}
+                  />
+                );
+              })}
             </div>
           )}
         </main>
       </div>
 
       {/* Bottom Reader Control Bar */}
-      <footer className={`sticky bottom-0 z-30 border-t px-3 py-2 ${barBg}`}>
+      <footer className={`z-30 shrink-0 border-t px-3 py-2 ${barBg}`}>
         <div className="mx-auto flex max-w-5xl flex-wrap items-center justify-between gap-2">
           {/* Page navigation */}
           <div className="flex items-center gap-1.5">
             <button
               type="button"
               disabled={currentPage <= 1}
-              onClick={() => setCurrentPage((p) => Math.max(1, p - 1))}
+              onClick={() => scrollToPage(currentPage - 1)}
               aria-label="الصفحة السابقة"
               className="flex h-10 w-10 items-center justify-center rounded-xl border border-current/15 disabled:opacity-35"
             >
@@ -745,7 +1104,7 @@ export const ReaderScreen: React.FC<{ bookId: string }> = ({ bookId }) => {
                 e.preventDefault();
                 const parsed = parseInt(pageInput, 10);
                 if (!Number.isNaN(parsed)) {
-                  setCurrentPage(Math.max(1, Math.min(parsed, totalPages)));
+                  scrollToPage(parsed);
                 }
               }}
               className="flex items-center gap-1.5"
@@ -765,7 +1124,7 @@ export const ReaderScreen: React.FC<{ bookId: string }> = ({ bookId }) => {
             <button
               type="button"
               disabled={currentPage >= totalPages}
-              onClick={() => setCurrentPage((p) => Math.min(totalPages, p + 1))}
+              onClick={() => scrollToPage(currentPage + 1)}
               aria-label="الصفحة التالية"
               className="flex h-10 w-10 items-center justify-center rounded-xl border border-current/15 disabled:opacity-35"
             >
@@ -777,25 +1136,32 @@ export const ReaderScreen: React.FC<{ bookId: string }> = ({ bookId }) => {
           <div className="flex items-center gap-1.5">
             <button
               type="button"
-              onClick={() => handleChangeZoom(-0.15)}
+              onClick={() => applyZoomWithFocalPoint(zoom - 0.2)}
               aria-label="تصغير"
               className="flex h-10 w-10 items-center justify-center rounded-xl border border-current/15"
             >
               <ZoomOut className="h-4 w-4" />
             </button>
-            <span className="tabular-nums min-w-[42px] text-center text-xs font-medium">
-              {Math.round(zoom * 100)}%
-            </span>
             <button
               type="button"
-              onClick={() => handleChangeZoom(0.15)}
+              onClick={() => applyZoomWithFocalPoint(1.0)}
+              title="ملاءمة عرض الشاشة"
+              aria-label="ملاءمة عرض الشاشة"
+              className="tabular-nums flex h-10 min-w-[54px] items-center justify-center gap-1 rounded-xl border border-current/15 px-2 text-xs font-semibold"
+            >
+              <span>{displayedZoomPct}%</span>
+              <Maximize2 className="h-3 w-3 opacity-65" />
+            </button>
+            <button
+              type="button"
+              onClick={() => applyZoomWithFocalPoint(zoom + 0.2)}
               aria-label="تكبير"
               className="flex h-10 w-10 items-center justify-center rounded-xl border border-current/15"
             >
               <ZoomIn className="h-4 w-4" />
             </button>
 
-            <div className="mx-1 h-5 w-px bg-current/15" />
+            <div className="mx-0.5 h-5 w-px bg-current/15" />
 
             <button
               type="button"

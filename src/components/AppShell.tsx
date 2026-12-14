@@ -61,9 +61,7 @@ export const AppShell: React.FC<AppShellProps> = ({
   const reviewCount = books.filter(
     (b) =>
       !b.isExcluded &&
-      (b.primaryCategoryId === 'unclassified' ||
-        b.indexingStatus === 'needs-review' ||
-        b.indexingStatus === 'ocr-needed')
+      (b.primaryCategoryId === 'unclassified' || b.indexingStatus === 'needs-review')
   ).length;
 
   return (

@@ -1,8 +1,52 @@
 const ARABIC_DIACRITICS_REGEX = /[\u064B-\u065F\u0670\u06D6-\u06ED]/g;
 const TATWEEL_REGEX = /\u0640/g;
 
+const COMMON_ARABIC_MARKERS = [
+  'الله',
+  'كتاب',
+  'باب',
+  'قال',
+  'صلى',
+  'وسلم',
+  'الرحمن',
+  'الرحيم',
+  'فصل',
+  'مسالة',
+  'حديث',
+  'تفسير',
+  'الفقه',
+  'العقيدة',
+];
+
+/**
+ * Converts Arabic Presentation Forms-A/B into standard Arabic Unicode (NFKC)
+ * and repairs visual-reversed Arabic lines produced by legacy PDF generators.
+ */
+export function normalizePdfExtractedText(input: string): string {
+  if (!input) return '';
+  const nfkc = input.normalize('NFKC');
+  const lines = nfkc.split('\n');
+  const fixedLines = lines.map((line) => {
+    const trimmed = line.trim();
+    if (!trimmed) return '';
+    const arabicChars = (trimmed.match(/[\u0600-\u06FF]/g) ?? []).length;
+    if (arabicChars < 6) return trimmed;
+
+    let forwardHits = 0;
+    let reversedHits = 0;
+    const reversedLine = Array.from(trimmed).reverse().join('');
+    for (const marker of COMMON_ARABIC_MARKERS) {
+      if (trimmed.includes(marker)) forwardHits++;
+      if (reversedLine.includes(marker)) reversedHits++;
+    }
+    return reversedHits > forwardHits + 1 ? reversedLine : trimmed;
+  });
+  return fixedLines.filter(Boolean).join('\n');
+}
+
 /**
  * Normalizes Arabic text for resilient offline classification and search:
+ * - Normalizes Arabic Presentation Forms (NFKC)
  * - Removes tashkeel / harakat and tatweel
  * - Normalizes hamza / alif forms (أ إ آ ٱ -> ا)
  * - Normalizes alif maqsura (ى -> ي) and ta marbuta (ة -> ه)
@@ -12,6 +56,7 @@ const TATWEEL_REGEX = /\u0640/g;
 export function normalizeArabic(input: string): string {
   if (!input) return '';
   return input
+    .normalize('NFKC')
     .replace(ARABIC_DIACRITICS_REGEX, '')
     .replace(TATWEEL_REGEX, '')
     .replace(/[أإآٱ]/g, 'ا')
@@ -27,6 +72,7 @@ export function normalizeArabic(input: string): string {
 
 export function cleanPdfFileName(fileName: string): string {
   return fileName
+    .normalize('NFKC')
     .replace(/\.pdf$/i, '')
     .replace(/[_-]+/g, ' ')
     .replace(/\s+/g, ' ')
@@ -34,7 +80,7 @@ export function cleanPdfFileName(fileName: string): string {
 }
 
 export function isArabicTextPresent(text: string): boolean {
-  const matches = text.match(/[\u0600-\u06FF]/g);
+  const matches = text.normalize('NFKC').match(/[\u0600-\u06FF]/g);
   return (matches?.length ?? 0) >= 12;
 }
 

@@ -55,10 +55,7 @@ export const HomeScreen: React.FC = () => {
   const unclassifiedCount = useMemo(
     () =>
       activeBooks.filter(
-        (b) =>
-          b.primaryCategoryId === 'unclassified' ||
-          b.indexingStatus === 'needs-review' ||
-          b.indexingStatus === 'ocr-needed'
+        (b) => b.primaryCategoryId === 'unclassified' || b.indexingStatus === 'needs-review'
       ).length,
     [activeBooks]
   );

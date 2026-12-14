@@ -15,11 +15,11 @@ export const DEFAULT_USER_SETTINGS: UserSettings = {
   id: 'user_settings',
   theme: 'light',
   readerTheme: 'day',
-  readerZoom: 1.15,
+  readerZoom: 1.0,
   ocrFallbackEnabled: true,
   autoScanOnLaunch: true,
   hasCompletedOnboarding: false,
-  customConfidenceThreshold: 45,
+  customConfidenceThreshold: 42,
 };
 
 export interface SharedInboxItem {
