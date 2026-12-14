@@ -1,0 +1,7 @@
+<?xml version='1.0' encoding='utf-8'?>
+<resources>
+    <string name="app_name">المكتبة الإسلامية</string>
+    <string name="title_activity_main">المكتبة الإسلامية</string>
+    <string name="package_name">com.islamiclibrary.app</string>
+    <string name="custom_url_scheme">com.islamiclibrary.app</string>
+</resources>

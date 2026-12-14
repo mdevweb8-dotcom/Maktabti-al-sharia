@@ -1,0 +1,84 @@
+@import "tailwindcss";
+@custom-variant dark (&:where(.dark, .dark *));
+
+@font-face {
+  font-family: "Noto Naskh Arabic";
+  src: url("/fonts/NotoNaskhArabic-Regular.ttf") format("truetype");
+  font-weight: 400;
+  font-style: normal;
+  font-display: swap;
+}
+
+@font-face {
+  font-family: "Noto Naskh Arabic";
+  src: url("/fonts/NotoNaskhArabic-Bold.ttf") format("truetype");
+  font-weight: 700;
+  font-style: normal;
+  font-display: swap;
+}
+
+@font-face {
+  font-family: "Noto Sans Arabic";
+  src: url("/fonts/NotoSansArabic-Regular.ttf") format("truetype");
+  font-weight: 400;
+  font-style: normal;
+  font-display: swap;
+}
+
+@font-face {
+  font-family: "Noto Sans Arabic";
+  src: url("/fonts/NotoSansArabic-Bold.ttf") format("truetype");
+  font-weight: 700;
+  font-style: normal;
+  font-display: swap;
+}
+
+:root {
+  --font-display: "Noto Naskh Arabic", serif;
+  --font-sans: "Noto Sans Arabic", system-ui, -apple-system, sans-serif;
+  --bg-canvas: #FBF9F4;
+  --bg-surface: #F3EFE6;
+  --bg-elevated: #FFFFFF;
+  --border-hairline: rgba(14, 77, 58, 0.12);
+  --accent-emerald: #0E4D3A;
+  --accent-gold: #B68A2D;
+}
+
+.dark {
+  --bg-canvas: #0A1310;
+  --bg-surface: #111E19;
+  --bg-elevated: #15251F;
+  --border-hairline: rgba(216, 178, 92, 0.14);
+  --accent-emerald: #2FA37C;
+  --accent-gold: #D8B25C;
+}
+
+html {
+  font-family: var(--font-sans);
+  scroll-behavior: smooth;
+}
+
+body {
+  font-family: var(--font-sans);
+  background-color: var(--bg-canvas);
+  overflow-x: hidden;
+}
+
+.font-classical {
+  font-family: var(--font-display);
+}
+
+.tabular-nums {
+  font-variant-numeric: tabular-nums;
+}
+
+.pb-safe {
+  padding-bottom: max(0.5rem, env(safe-area-inset-bottom));
+}
+
+@media (prefers-reduced-motion: reduce) {
+  *, *::before, *::after {
+    animation-duration: 0.01ms !important;
+    transition-duration: 0.01ms !important;
+  }
+}

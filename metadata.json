@@ -1,0 +1,6 @@
+{
+  "name": "المكتبة الإسلامية | Islamic Smart Library",
+  "description": "مكتبة شخصية ذكية لاكتشاف كتب PDF الإسلامية، واستخراج نصوصها محلياً، وتصنيفها تلقائياً بحسب العلوم الشرعية مع قارئ مدمج وبحث دلالي دون إنترنت.",
+  "requestFramePermissions": [],
+  "majorCapabilities": ["MAJOR_CAPABILITY_SERVER_SIDE_GEMINI_API"]
+}
